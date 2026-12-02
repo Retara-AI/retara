@@ -1,0 +1,28 @@
+// Retara Database Schema (DBML)
+// Source of truth for implemented Sprint 1 auth tables: ROLE and USERS.
+// Note: Django's PermissionsMixin also adds `is_superuser`, `groups` (accounts_user_groups),
+// and `user_permissions` (accounts_user_user_permissions), plus Django's built-in
+// `auth_group`, `auth_permission`, `django_content_type`, `django_admin_log`, and `django_session` tables.
+
+Table ROLE {
+  id bigint [pk, increment]
+  code varchar(20) [unique, not null, note: 'super_admin, clinic_admin, doctor, pharmacy_user, patient']
+  name varchar(50) [unique, not null]
+}
+
+Table USERS {
+  id bigint [pk, increment]
+  role_id bigint [not null, ref: > ROLE.id, note: 'ON DELETE PROTECT']
+  created_by_id bigint [null, ref: > USERS.id, note: 'ON DELETE SET NULL']
+  username varchar(150) [unique, not null]
+  email varchar(254) [unique, not null, note: 'Stored lowercase; UniqueConstraint on Lower(email)']
+  password varchar(128) [not null]
+  is_active boolean [not null, default: true]
+  is_email_verified boolean [not null, default: false]
+  must_change_password boolean [not null, default: false]
+  failed_login_attempts smallint [not null, default: 0, note: 'CHECK (failed_login_attempts >= 0)']
+  locked_until timestamptz [null]
+  last_login timestamptz [null, note: 'Django AbstractBaseUser built-in field (replaces last_login_at)']
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}

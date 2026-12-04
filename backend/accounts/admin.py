@@ -2,7 +2,7 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.forms import UserChangeForm, UserCreationForm
 
-from .models import Role, User
+from .models import ConsentRecord, EmailToken, Role, User
 
 
 class CustomUserCreationForm(UserCreationForm):
@@ -34,6 +34,28 @@ class CustomUserChangeForm(UserChangeForm):
 class RoleAdmin(admin.ModelAdmin):
     list_display = ("id", "code", "name")
     search_fields = ("code", "name")
+
+
+@admin.register(ConsentRecord)
+class ConsentRecordAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "user",
+        "terms_accepted",
+        "privacy_accepted",
+        "accepted_at",
+    )
+    list_filter = ("terms_accepted", "privacy_accepted")
+    search_fields = ("user__username", "user__email")
+    readonly_fields = ("accepted_at",)
+
+
+@admin.register(EmailToken)
+class EmailTokenAdmin(admin.ModelAdmin):
+    list_display = ("id", "user", "purpose", "created_at", "expires_at", "used_at")
+    list_filter = ("purpose",)
+    search_fields = ("user__username", "user__email", "token")
+    readonly_fields = ("created_at", "expires_at", "used_at")
 
 
 @admin.register(User)

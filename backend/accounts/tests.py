@@ -3,6 +3,7 @@ from io import StringIO
 
 from django.apps import apps
 from django.contrib.sessions.models import Session
+from django.core import mail
 from django.core.cache import cache
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -13,7 +14,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient, APITestCase
 
-from .models import SEEDED_ROLES, Role, RoleCode, User
+from .models import SEEDED_ROLES, ConsentRecord, EmailToken, Role, RoleCode, User
 
 
 class AuthModelAndSeedTests(APITestCase):
@@ -330,6 +331,205 @@ class AuthApiTests(APITestCase):
         self.assertIsNotNone(throttled_resp)
         assert throttled_resp is not None
         self.assertEqual(throttled_resp.json()["code"], "too_many_requests")
+
+
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class RegistrationApiTests(APITestCase):
+    register_url = reverse("auth-register")
+    verify_url = reverse("auth-verify-email")
+    valid_password = "Str0ng-Passw0rd!"
+
+    def setUp(self) -> None:
+        cache.clear()
+        mail.outbox.clear()
+
+    def _payload(self, **overrides):
+        payload = {
+            "full_name": "Mehran Khan",
+            "email": "new.patient@retara.local",
+            "password": self.valid_password,
+            "terms_accepted": True,
+            "privacy_accepted": True,
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_register_creates_patient_with_consent_and_emails_link(self) -> None:
+        resp = self.client.post(self.register_url, self._payload(), format="json")
+
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.json()["code"], "verification_sent")
+
+        user = User.objects.get(email="new.patient@retara.local")
+        self.assertEqual(user.role.code, RoleCode.PATIENT)
+        self.assertFalse(user.is_email_verified)
+
+        consent = ConsentRecord.objects.get(user=user)
+        self.assertTrue(consent.terms_accepted)
+        self.assertTrue(consent.privacy_accepted)
+
+        token = EmailToken.objects.get(user=user)
+        self.assertEqual(token.purpose, EmailToken.Purpose.VERIFY)
+        self.assertTrue(token.is_valid)
+
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("verify-email?token=", mail.outbox[0].body)
+        self.assertEqual(mail.outbox[0].to, ["new.patient@retara.local"])
+
+    def test_register_rejects_missing_consent(self) -> None:
+        resp = self.client.post(
+            self.register_url,
+            self._payload(privacy_accepted=False),
+            format="json",
+        )
+
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.json()["code"], "consent_required")
+        self.assertFalse(User.objects.filter(email="new.patient@retara.local").exists())
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_register_rejects_duplicate_email_any_case(self) -> None:
+        User.objects.create_user(
+            username="existing",
+            email="new.patient@retara.local",
+            password=self.valid_password,
+            role_code=RoleCode.PATIENT,
+        )
+
+        resp = self.client.post(
+            self.register_url,
+            self._payload(email="NEW.Patient@Retara.Local"),
+            format="json",
+        )
+
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.json()["code"], "email_taken")
+        self.assertEqual(User.objects.filter(email__iexact="new.patient@retara.local").count(), 1)
+
+    def test_register_rejects_weak_password(self) -> None:
+        resp = self.client.post(
+            self.register_url,
+            self._payload(password="short1!"),
+            format="json",
+        )
+
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.json()["code"], "weak_password")
+
+    def test_verify_email_activates_account_and_token_is_single_use(self) -> None:
+        self.client.post(self.register_url, self._payload(), format="json")
+        token = EmailToken.objects.get(user__email="new.patient@retara.local")
+
+        resp = self.client.get(f"{self.verify_url}?token={token.token}")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.json()["code"], "email_verified")
+
+        user = User.objects.get(email="new.patient@retara.local")
+        self.assertTrue(user.is_email_verified)
+
+        token.refresh_from_db()
+        self.assertIsNotNone(token.used_at)
+
+        second = self.client.get(f"{self.verify_url}?token={token.token}")
+        self.assertEqual(second.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(second.json()["code"], "token_used")
+
+    def test_verify_email_rejects_expired_token(self) -> None:
+        self.client.post(self.register_url, self._payload(), format="json")
+        token = EmailToken.objects.get(user__email="new.patient@retara.local")
+        EmailToken.objects.filter(pk=token.pk).update(
+            expires_at=timezone.now() - timedelta(minutes=1)
+        )
+
+        resp = self.client.get(f"{self.verify_url}?token={token.token}")
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.json()["code"], "expired_token")
+        self.assertFalse(
+            User.objects.get(email="new.patient@retara.local").is_email_verified
+        )
+
+    def test_unverified_patient_cannot_login(self) -> None:
+        self.client.post(self.register_url, self._payload(), format="json")
+
+        csrf_client = APIClient(enforce_csrf_checks=True)
+        csrf_client.get(reverse("auth-csrf"))
+        csrf_token = csrf_client.cookies["csrftoken"].value
+        resp = csrf_client.post(
+            reverse("auth-login"),
+            {"identifier": "new.patient@retara.local", "password": self.valid_password},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf_token,
+        )
+
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.json()["code"], "email_not_verified")
+        self.assertNotIn("sessionid", csrf_client.cookies)
+
+
+class RoleAccessTests(APITestCase):
+    ROLE_WORKSPACES = {
+        RoleCode.SUPER_ADMIN: "super-admin",
+        RoleCode.CLINIC_ADMIN: "clinic-admin",
+        RoleCode.DOCTOR: "doctor",
+        RoleCode.PHARMACY_USER: "pharmacy",
+        RoleCode.PATIENT: "patient",
+    }
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.password = "Str0ng-Passw0rd!"
+        self.users = {}
+        for role_code in self.ROLE_WORKSPACES:
+            self.users[role_code] = User.objects.create_user(
+                username=f"user_{role_code}",
+                email=f"{role_code}@retara.local",
+                password=self.password,
+                role_code=role_code,
+                is_email_verified=True,
+                must_change_password=False,
+            )
+
+    def _workspace_url(self, slug: str) -> str:
+        return reverse(f"workspace-{slug}")
+
+    def test_each_role_can_only_access_its_own_workspace(self) -> None:
+        for role_code, own_slug in self.ROLE_WORKSPACES.items():
+            user = self.users[role_code]
+            self.client.force_authenticate(user=user)
+
+            own = self.client.get(self._workspace_url(own_slug))
+            self.assertEqual(own.status_code, status.HTTP_200_OK)
+            self.assertEqual(own.json()["workspace"]["slug"], own_slug)
+            self.assertEqual(own.json()["workspace"]["role"], role_code)
+
+            for other_slug in self.ROLE_WORKSPACES.values():
+                if other_slug == own_slug:
+                    continue
+                denied = self.client.get(self._workspace_url(other_slug))
+                self.assertEqual(denied.status_code, status.HTTP_403_FORBIDDEN)
+                self.assertEqual(denied.json()["code"], "forbidden")
+
+    def test_anonymous_workspace_request_returns_401(self) -> None:
+        resp = self.client.get(self._workspace_url("patient"))
+        self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_workspace_navigation_uses_exact_role_labels(self) -> None:
+        expected_labels = {
+            RoleCode.SUPER_ADMIN: "Super Admin",
+            RoleCode.CLINIC_ADMIN: "Clinic Administrator",
+            RoleCode.DOCTOR: "Doctor",
+            RoleCode.PHARMACY_USER: "Pharmacy User",
+            RoleCode.PATIENT: "Patient",
+        }
+
+        for role_code, own_slug in self.ROLE_WORKSPACES.items():
+            self.client.force_authenticate(user=self.users[role_code])
+            resp = self.client.get(self._workspace_url(own_slug))
+            self.assertEqual(resp.status_code, status.HTTP_200_OK)
+            self.assertEqual(
+                resp.json()["workspace"]["role_label"],
+                expected_labels[role_code],
+            )
 
 
 class SeedDevUsersCommandTests(APITestCase):

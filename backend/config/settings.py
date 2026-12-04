@@ -162,6 +162,7 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "DEFAULT_THROTTLE_RATES": {
         "auth_login": "20/min",
+        "auth_register": "10/min",
     },
     "EXCEPTION_HANDLER": "accounts.exceptions.retara_exception_handler",
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
@@ -194,3 +195,5 @@ EMAIL_BACKEND = os.getenv(
     "EMAIL_BACKEND", "django.core.mail.backends.console.EmailBackend"
 )
 DEFAULT_FROM_EMAIL = "Retara <no-reply@retara.local>"
+
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")

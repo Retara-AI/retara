@@ -17,6 +17,32 @@ export function formatRoleLabel(role: UserRole): string {
   return ROLE_LABELS[role] ?? role;
 }
 
+export const ROLE_WORKSPACE_SLUGS: Record<UserRole, string> = {
+  super_admin: "super-admin",
+  clinic_admin: "clinic-admin",
+  doctor: "doctor",
+  pharmacy_user: "pharmacy",
+  patient: "patient",
+};
+
+export function workspaceSlugForRole(role: UserRole): string {
+  return ROLE_WORKSPACE_SLUGS[role];
+}
+
+export interface WorkspaceNavItem {
+  key: string;
+  label: string;
+}
+
+export interface Workspace {
+  slug: string;
+  title: string;
+  role: UserRole;
+  role_label: string;
+  description: string;
+  navigation: WorkspaceNavItem[];
+}
+
 export interface AuthUser {
   id: number | string;
   username: string;
@@ -34,14 +60,29 @@ export interface RegisterRequest {
   full_name: string;
   email: string;
   password: string;
+  terms_accepted: boolean;
+  privacy_accepted: boolean;
+}
+
+export interface RegisterSuccess {
+  message: string;
+  email: string;
 }
 
 export type AuthErrorCode =
   | "invalid_credentials"
+  | "email_not_verified"
   | "account_disabled"
   | "account_locked"
   | "too_many_requests"
   | "not_authenticated"
+  | "forbidden"
+  | "email_taken"
+  | "consent_required"
+  | "weak_password"
+  | "invalid_token"
+  | "token_used"
+  | "expired_token"
   | "network_error"
   | "server_error"
   | "validation_error";
@@ -68,7 +109,17 @@ export type LogoutResult =
   | { ok: false; error: AuthError };
 
 export type RegisterResult =
+  | { ok: true; message: string; email: string }
+  | { ok: false; error: AuthError };
+
+export type VerifyEmailResult =
   | { ok: true; message: string }
+  | { ok: false; error: AuthError };
+
+export type WorkspaceResult =
+  | { ok: true; workspace: Workspace }
+  | { ok: false; unauthenticated: true }
+  | { ok: false; forbidden: true }
   | { ok: false; error: AuthError };
 
 interface ApiErrorPayload {
@@ -552,7 +603,9 @@ export async function registerAccount(
 
     return {
       ok: true,
-      message: "Your account is ready. Sign in to begin your screening.",
+      message:
+        "Account created. Check your inbox for the link to verify your email.",
+      email,
     };
   }
 
@@ -563,6 +616,8 @@ export async function registerAccount(
         full_name: fullName,
         email,
         password,
+        terms_accepted: payload.terms_accepted,
+        privacy_accepted: payload.privacy_accepted,
       }),
       skipUnauthorizedRedirect: true,
     });
@@ -571,15 +626,30 @@ export async function registerAccount(
     if (response.ok) {
       return {
         ok: true,
-        message: "Your account has been created. Please sign in to continue.",
+        message:
+          "Account created. Check your inbox for the link to verify your email.",
+        email,
       };
     }
 
     const err = extractErrorPayload(data);
+    const knownCodes: AuthErrorCode[] = [
+      "email_taken",
+      "consent_required",
+      "weak_password",
+      "validation_error",
+    ];
+    const code =
+      err.code && knownCodes.includes(err.code as AuthErrorCode)
+        ? (err.code as AuthErrorCode)
+        : response.status === 400
+          ? "validation_error"
+          : "server_error";
+
     return {
       ok: false,
       error: {
-        code: response.status === 400 ? "validation_error" : "server_error",
+        code,
         status: response.status,
         message:
           err.message ??
@@ -599,3 +669,136 @@ export async function registerAccount(
     };
   }
 }
+
+export async function verifyEmail(token: string): Promise<VerifyEmailResult> {
+  const trimmedToken = token.trim();
+
+  if (!trimmedToken) {
+    return {
+      ok: false,
+      error: {
+        code: "invalid_token",
+        status: 400,
+        message: "This verification link is invalid or incomplete.",
+      },
+    };
+  }
+
+  if (IS_MOCK_MODE) {
+    await wait(300);
+    return {
+      ok: true,
+      message: "Your email is verified. You can now sign in.",
+    };
+  }
+
+  try {
+    const response = await apiFetch(
+      `/api/auth/verify-email/?token=${encodeURIComponent(trimmedToken)}`,
+      { method: "GET", skipUnauthorizedRedirect: true }
+    );
+
+    const data = await parseJsonSafe(response);
+    if (response.ok) {
+      return {
+        ok: true,
+        message: "Your email is verified. You can now sign in.",
+      };
+    }
+
+    const err = extractErrorPayload(data);
+    const knownCodes: AuthErrorCode[] = [
+      "invalid_token",
+      "token_used",
+      "expired_token",
+    ];
+    return {
+      ok: false,
+      error: {
+        code:
+          err.code && knownCodes.includes(err.code as AuthErrorCode)
+            ? (err.code as AuthErrorCode)
+            : "server_error",
+        status: response.status,
+        message:
+          err.message ??
+          "We couldn’t verify this link. Please try again or contact support.",
+      },
+    };
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "network_error",
+        message:
+          "We couldn’t reach the verification service. Check your connection and try again.",
+      },
+    };
+  }
+}
+
+export async function getWorkspace(slug: string): Promise<WorkspaceResult> {
+  if (IS_MOCK_MODE) {
+    await wait(260);
+    const hasSession = Boolean(getCookie(MOCK_SESSION_COOKIE));
+    if (!hasSession) {
+      return { ok: false, unauthenticated: true };
+    }
+    return {
+      ok: true,
+      workspace: {
+        slug,
+        title: "Demo workspace",
+        role: MOCK_DEMO_USER.role,
+        role_label: formatRoleLabel(MOCK_DEMO_USER.role),
+        description: "Preview data for local development.",
+        navigation: [{ key: "dashboard", label: "Dashboard" }],
+      },
+    };
+  }
+
+  try {
+    const response = await apiFetch(`/api/workspaces/${slug}/`, {
+      method: "GET",
+      skipUnauthorizedRedirect: true,
+    });
+
+    if (response.status === 401) {
+      return { ok: false, unauthenticated: true };
+    }
+
+    if (response.status === 403) {
+      return { ok: false, forbidden: true };
+    }
+
+    const data = await parseJsonSafe(response);
+    if (response.ok) {
+      const workspace = (data as { workspace?: Workspace } | null)?.workspace;
+      if (workspace && typeof workspace.slug === "string") {
+        return { ok: true, workspace };
+      }
+    }
+
+    const err = extractErrorPayload(data);
+    return {
+      ok: false,
+      error: {
+        code: "server_error",
+        status: response.status,
+        message:
+          err.message ?? "Unable to load this workspace. Please try again.",
+        retryable: true,
+      },
+    };
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "network_error",
+        message: "Unable to reach the server to load this workspace.",
+        retryable: true,
+      },
+    };
+  }
+}
+

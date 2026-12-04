@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import secrets
+from datetime import timedelta
 from typing import Any
 
+from django.conf import settings
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.contrib.auth.models import PermissionsMixin
 from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.db import models
 from django.db.models.functions import Lower
+from django.utils import timezone
 
 
 class RoleCode(models.TextChoices):
@@ -157,3 +161,65 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     def __str__(self) -> str:
         return self.username
+
+
+EMAIL_VERIFICATION_TOKEN_TTL = timedelta(hours=24)
+
+
+class ConsentRecord(models.Model):
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="consent_record",
+    )
+    terms_accepted = models.BooleanField(default=False)
+    privacy_accepted = models.BooleanField(default=False)
+    accepted_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self) -> str:
+        return f"Consent for {self.user_id}"
+
+
+class EmailToken(models.Model):
+    class Purpose(models.TextChoices):
+        VERIFY = "verify", "Verify email"
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="email_tokens",
+    )
+    token = models.CharField(max_length=64, unique=True)
+    purpose = models.CharField(
+        max_length=16,
+        choices=Purpose.choices,
+        default=Purpose.VERIFY,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["token", "purpose"], name="emailtoken_token_purpose_idx"),
+        ]
+
+    @property
+    def is_valid(self) -> bool:
+        return self.used_at is None and timezone.now() < self.expires_at
+
+    @classmethod
+    def issue(
+        cls,
+        user: User,
+        purpose: str = Purpose.VERIFY,
+    ) -> "EmailToken":
+        return cls.objects.create(
+            user=user,
+            token=secrets.token_urlsafe(32),
+            purpose=purpose,
+            expires_at=timezone.now() + EMAIL_VERIFICATION_TOKEN_TTL,
+        )
+
+    def __str__(self) -> str:
+        return f"{self.get_purpose_display()} token for {self.user_id}"

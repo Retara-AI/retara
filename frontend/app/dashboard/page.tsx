@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { DashboardStub } from "@/components/dashboard/DashboardStub";
+import { DashboardRedirect } from "@/components/dashboard/DashboardRedirect";
 
 export const metadata: Metadata = {
   title: "Dashboard",
@@ -7,5 +7,5 @@ export const metadata: Metadata = {
 };
 
 export default function DashboardPage() {
-  return <DashboardStub />;
+  return <DashboardRedirect />;
 }

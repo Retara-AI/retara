@@ -53,6 +53,13 @@ Authenticates a user by exact `username` or case-insensitive `email`, enforces l
   "message": "Invalid username, email, or password."
 }
 ```
+- **`403 Forbidden`** (patient account whose email has not been verified, correct password):
+```json
+{
+  "code": "email_not_verified",
+  "message": "Verify your email address before signing in. Check your inbox for the verification link."
+}
+```
 - **`403 Forbidden`** (password matched, but `is_active` is `false`):
 ```json
 {
@@ -115,3 +122,96 @@ Flushes the active Django session (idempotent: also returns `204` if already log
 
 - **Auth**: CSRF required (`X-CSRFToken`)
 - **Response**: `204 No Content`
+
+---
+
+### 5. Patient Sign-Up
+`POST /api/auth/register/`
+
+Creates a Patient account pending email verification, records consent, and emails a
+single-use verification link. The account cannot sign in until the link is used.
+
+- **Auth**: Public + CSRF required (`X-CSRFToken`)
+- **Throttle**: `10/min` per IP (scope `auth_register`)
+- **Request Body**:
+```json
+{
+  "full_name": "Mehran Khan",
+  "email": "mehran@example.com",
+  "password": "Str0ng-Passw0rd!",
+  "terms_accepted": true,
+  "privacy_accepted": true
+}
+```
+- **Password rule**: at least 12 characters, containing a number and a symbol.
+- **`201 Created`**:
+```json
+{
+  "code": "verification_sent",
+  "message": "Account created. Check your email for the verification link.",
+  "email": "mehran@example.com"
+}
+```
+- **`400 Bad Request`**: `consent_required`, `email_taken`, `weak_password`, or `validation_error`.
+- The verification email contains `{FRONTEND_URL}/verify-email?token=…` and expires in 24 hours.
+
+---
+
+### 6. Verify Email
+`GET /api/auth/verify-email/?token=…`
+
+Marks the patient's email as verified and activates the account. The token is single-use.
+
+- **Auth**: Public
+- **`200 OK`**:
+```json
+{
+  "code": "email_verified",
+  "message": "Your email is verified. You can now sign in."
+}
+```
+- **`400 Bad Request`**: `invalid_token`, `token_used`, or `expired_token`.
+
+---
+
+### 7. Role Workspaces
+
+Each role has one workspace endpoint guarded by a DRF permission class. The frontend renders
+`/dashboard/patient`, `/dashboard/doctor`, `/dashboard/clinic-admin`, `/dashboard/pharmacy`,
+and `/dashboard/super-admin` from these responses.
+
+| Endpoint | Allowed role |
+|---|---|
+| `GET /api/workspaces/patient/` | Patient |
+| `GET /api/workspaces/doctor/` | Doctor |
+| `GET /api/workspaces/clinic-admin/` | Clinic Administrator |
+| `GET /api/workspaces/pharmacy/` | Pharmacy User |
+| `GET /api/workspaces/super-admin/` | Super Admin |
+
+- **Auth**: Session cookie required
+- **`200 OK`**:
+```json
+{
+  "workspace": {
+    "slug": "patient",
+    "title": "Patient workspace",
+    "role": "patient",
+    "role_label": "Patient",
+    "description": "Your eye-health home: screening, reports, doctors, appointments and pharmacy orders.",
+    "navigation": [
+      { "key": "dashboard", "label": "Dashboard" },
+      { "key": "screening", "label": "Screening" }
+    ]
+  }
+}
+```
+- **`401 Unauthorized`**: no valid session.
+- **`403 Forbidden`**: authenticated with a different role:
+```json
+{
+  "code": "forbidden",
+  "message": "You do not have permission to access this resource."
+}
+```
+
+See `docs/sprint1/role_permission_matrix.md` for the full matrix.

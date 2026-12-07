@@ -2,7 +2,7 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.forms import UserChangeForm, UserCreationForm
 
-from .models import Role, User
+from .models import Clinic, DoctorProfile, Role, User
 
 
 class CustomUserCreationForm(UserCreationForm):
@@ -86,3 +86,26 @@ class UserAdmin(BaseUserAdmin):
             },
         ),
     )
+
+
+@admin.register(Clinic)
+class ClinicAdmin(admin.ModelAdmin):
+    list_display = ("id", "name", "city", "is_active", "admin")
+    list_filter = ("is_active", "city")
+    search_fields = ("name", "city")
+    ordering = ("id",)
+
+
+@admin.register(DoctorProfile)
+class DoctorProfileAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "first_name",
+        "last_name",
+        "specialty",
+        "clinic",
+        "user",
+    )
+    list_filter = ("specialty", "clinic")
+    search_fields = ("first_name", "last_name", "specialty", "user__username")
+    ordering = ("id",)

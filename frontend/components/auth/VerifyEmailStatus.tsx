@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { LazyMotion, domAnimation, m, useReducedMotion } from "motion/react";
@@ -16,21 +16,27 @@ export function VerifyEmailStatus() {
 
   const [state, setState] = useState<VerifyState>("loading");
   const [error, setError] = useState<AuthError | null>(null);
-  const startedRef = useRef(false);
 
+  // No "already started" ref here: React Strict Mode runs setup -> cleanup ->
+  // setup on the same instance, so a ref guard set in run #1 makes run #2 bail
+  // out while run #1's `active` flag is already false — no setState ever fires
+  // and the page would sit on the spinner forever. The `active` flag alone is
+  // the correct guard: it cancels the stale run and lets run #2 complete.
   useEffect(() => {
-    if (startedRef.current) return;
-    startedRef.current = true;
-
     let active = true;
 
     async function run() {
       const result = await verifyEmail(token);
       if (!active) return;
-      if (result.ok) {
+
+      // A verify token is only marked used inside the same transaction that
+      // sets is_email_verified, so "already used" means the address IS
+      // verified — it happens on a refresh or a second click of the link.
+      if (result.ok || result.error.code === "token_used") {
         setState("success");
         return;
       }
+
       setError(result.error);
       setState("error");
     }

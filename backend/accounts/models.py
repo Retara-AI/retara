@@ -122,6 +122,9 @@ class User(AbstractBaseUser, PermissionsMixin):
         validators=[username_validator],
     )
     email = models.EmailField(max_length=254, unique=True)
+    # What the person typed at sign-up. Blank (not null) so accounts created
+    # before this column existed — and seeded dev accounts — stay valid.
+    full_name = models.CharField(max_length=150, blank=True, default="")
     is_active = models.BooleanField(default=True)
     is_email_verified = models.BooleanField(default=False)
     must_change_password = models.BooleanField(default=False)
@@ -164,6 +167,7 @@ class User(AbstractBaseUser, PermissionsMixin):
 
 
 EMAIL_VERIFICATION_TOKEN_TTL = timedelta(hours=24)
+PASSWORD_RESET_TOKEN_TTL = timedelta(hours=1)
 
 
 class ConsentRecord(models.Model):
@@ -183,6 +187,7 @@ class ConsentRecord(models.Model):
 class EmailToken(models.Model):
     class Purpose(models.TextChoices):
         VERIFY = "verify", "Verify email"
+        PASSWORD_RESET = "password_reset", "Password reset"
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -213,12 +218,13 @@ class EmailToken(models.Model):
         cls,
         user: User,
         purpose: str = Purpose.VERIFY,
+        ttl: timedelta = EMAIL_VERIFICATION_TOKEN_TTL,
     ) -> "EmailToken":
         return cls.objects.create(
             user=user,
             token=secrets.token_urlsafe(32),
             purpose=purpose,
-            expires_at=timezone.now() + EMAIL_VERIFICATION_TOKEN_TTL,
+            expires_at=timezone.now() + ttl,
         )
 
     def __str__(self) -> str:

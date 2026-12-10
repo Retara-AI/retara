@@ -34,6 +34,17 @@ export interface WorkspaceNavItem {
   label: string;
 }
 
+export type SummaryStatus = "live" | "planned";
+
+export interface WorkspaceSummaryItem {
+  key: string;
+  label: string;
+  /** Real value from the API, or null when the card is not built yet. */
+  value: string | null;
+  caption: string;
+  status: SummaryStatus;
+}
+
 export interface Workspace {
   slug: string;
   title: string;
@@ -41,12 +52,14 @@ export interface Workspace {
   role_label: string;
   description: string;
   navigation: WorkspaceNavItem[];
+  summary: WorkspaceSummaryItem[];
 }
 
 export interface AuthUser {
   id: number | string;
   username: string;
   email: string;
+  full_name: string;
   role: UserRole;
   must_change_password: boolean;
 }
@@ -136,10 +149,17 @@ const IS_MOCK_MODE = process.env.NEXT_PUBLIC_AUTH_MOCK === "true";
 const MOCK_SESSION_COOKIE = "sessionid";
 const MOCK_DELAY_MS = 450;
 
+// Wording must match the backend so the two can never drift apart.
+const PASSWORD_RESET_SENT_MESSAGE =
+  "If an account exists for that email, a password reset link is on its way. Check your inbox — the link expires in 1 hour.";
+const PASSWORD_RESET_DONE_MESSAGE =
+  "Your password has been changed. You can now sign in.";
+
 const MOCK_DEMO_USER: AuthUser = {
   id: 1,
   username: "demo",
   email: "demo@retara.health",
+  full_name: "Demo User",
   role: "patient",
   must_change_password: false,
 };
@@ -207,7 +227,7 @@ function parseAuthUser(payload: unknown): AuthUser | null {
   if (!candidate || typeof candidate !== "object") {
     return null;
   }
-  const { id, username, email, role, must_change_password } = candidate;
+  const { id, username, email, full_name, role, must_change_password } = candidate;
   if (
     (typeof id !== "string" && typeof id !== "number") ||
     typeof username !== "string" ||
@@ -220,6 +240,8 @@ function parseAuthUser(payload: unknown): AuthUser | null {
     id,
     username,
     email,
+    // Older payloads may omit it; blank is the backend's own default.
+    full_name: typeof full_name === "string" ? full_name : "",
     role,
     must_change_password: Boolean(must_change_password),
   };
@@ -420,14 +442,23 @@ export async function login(payload: LoginRequest): Promise<LoginResult> {
     }
 
     if (response.status === 403) {
+      // The backend distinguishes its 403s (account_disabled,
+      // email_not_verified, forbidden/CSRF). Reporting every 403 as a disabled
+      // account made a plain CSRF rejection read as "Account disabled".
+      const code =
+        err.code === "account_disabled" ||
+        err.code === "email_not_verified" ||
+        err.code === "forbidden"
+          ? err.code
+          : "forbidden";
       return {
         ok: false,
         error: {
-          code: "account_disabled",
+          code,
           status: 403,
           message:
             err.message ??
-            "This account has been disabled. Contact your clinic administrator or support for assistance.",
+            "You do not have permission to access this resource.",
         },
       };
     }
@@ -737,6 +768,138 @@ export async function verifyEmail(token: string): Promise<VerifyEmailResult> {
   }
 }
 
+export type PasswordResetRequestResult =
+  | { ok: true; message: string }
+  | { ok: false; error: AuthError };
+
+export type PasswordResetConfirmResult =
+  | { ok: true; message: string }
+  | { ok: false; error: AuthError };
+
+/**
+ * Asks the backend to email a single-use reset link. The response is
+ * deliberately identical for known and unknown addresses, so the UI must not
+ * claim the account exists.
+ */
+export async function requestPasswordReset(
+  email: string
+): Promise<PasswordResetRequestResult> {
+  const trimmedEmail = email.trim();
+
+  if (IS_MOCK_MODE) {
+    await wait(MOCK_DELAY_MS);
+    return { ok: true, message: PASSWORD_RESET_SENT_MESSAGE };
+  }
+
+  try {
+    const response = await apiFetch("/api/auth/password-reset/", {
+      method: "POST",
+      body: JSON.stringify({ email: trimmedEmail }),
+      skipUnauthorizedRedirect: true,
+    });
+
+    const data = await parseJsonSafe(response);
+    if (response.ok) {
+      const payload = data as { message?: string } | null;
+      return { ok: true, message: payload?.message ?? PASSWORD_RESET_SENT_MESSAGE };
+    }
+
+    const err = extractErrorPayload(data);
+    return {
+      ok: false,
+      error: {
+        code: err.code === "validation_error" ? "validation_error" : "server_error",
+        status: response.status,
+        message:
+          err.message ??
+          "We couldn’t start the password reset right now. Please try again.",
+        retryable: response.status >= 500,
+      },
+    };
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "network_error",
+        message:
+          "We couldn’t reach the authentication service. Check your connection and try again.",
+        retryable: true,
+      },
+    };
+  }
+}
+
+/** Swaps the emailed token for a new password. */
+export async function confirmPasswordReset(
+  token: string,
+  password: string
+): Promise<PasswordResetConfirmResult> {
+  const trimmedToken = token.trim();
+
+  if (!trimmedToken) {
+    return {
+      ok: false,
+      error: {
+        code: "invalid_token",
+        status: 400,
+        message: "This password reset link is invalid or incomplete.",
+      },
+    };
+  }
+
+  if (IS_MOCK_MODE) {
+    await wait(MOCK_DELAY_MS);
+    return { ok: true, message: PASSWORD_RESET_DONE_MESSAGE };
+  }
+
+  try {
+    const response = await apiFetch("/api/auth/password-reset/confirm/", {
+      method: "POST",
+      body: JSON.stringify({ token: trimmedToken, password }),
+      skipUnauthorizedRedirect: true,
+    });
+
+    const data = await parseJsonSafe(response);
+    if (response.ok) {
+      return { ok: true, message: PASSWORD_RESET_DONE_MESSAGE };
+    }
+
+    const err = extractErrorPayload(data);
+    const knownCodes: AuthErrorCode[] = [
+      "invalid_token",
+      "token_used",
+      "expired_token",
+      "weak_password",
+      "validation_error",
+    ];
+    return {
+      ok: false,
+      error: {
+        code:
+          err.code && knownCodes.includes(err.code as AuthErrorCode)
+            ? (err.code as AuthErrorCode)
+            : response.status === 400
+              ? "validation_error"
+              : "server_error",
+        status: response.status,
+        message:
+          err.message ?? "We couldn’t reset your password. Please try again.",
+        retryable: response.status >= 500,
+      },
+    };
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "network_error",
+        message:
+          "We couldn’t reach the authentication service. Check your connection and try again.",
+        retryable: true,
+      },
+    };
+  }
+}
+
 export async function getWorkspace(slug: string): Promise<WorkspaceResult> {
   if (IS_MOCK_MODE) {
     await wait(260);
@@ -753,6 +916,15 @@ export async function getWorkspace(slug: string): Promise<WorkspaceResult> {
         role_label: formatRoleLabel(MOCK_DEMO_USER.role),
         description: "Preview data for local development.",
         navigation: [{ key: "dashboard", label: "Dashboard" }],
+        summary: [
+          {
+            key: "preview",
+            label: "Preview",
+            value: null,
+            caption: "Mock mode has no backing data",
+            status: "planned",
+          },
+        ],
       },
     };
   }

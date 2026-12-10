@@ -4,6 +4,10 @@ Same-origin cookie session authentication proxied from Next.js (`/api/*` -> Djan
 All mutating endpoints (`POST`) enforce Django CSRF protection (`X-CSRFToken` header matching the `csrftoken` cookie).
 Clients must send `credentials: "include"` on every request.
 
+The browser `Origin` must be listed in `CSRF_TRUSTED_ORIGINS`
+(`http://localhost:3000` and `http://127.0.0.1:3000` by default), otherwise every
+`POST` — login included — is rejected with `403 forbidden`.
+
 ---
 
 ## Endpoints
@@ -41,6 +45,7 @@ Authenticates a user by exact `username` or case-insensitive `email`, enforces l
     "id": 5,
     "username": "dev_patient",
     "email": "patient@retara.local",
+    "full_name": "",
     "role": "patient",
     "must_change_password": false
   }
@@ -80,7 +85,7 @@ Authenticates a user by exact `username` or case-insensitive `email`, enforces l
 ```json
 {
   "code": "too_many_requests",
-  "message": "Too many sign-in attempts. Please wait a moment and try again."
+  "message": "Too many requests. Please wait a moment and try again."
 }
 ```
 
@@ -100,6 +105,7 @@ Returns the currently authenticated user and refreshes the 30-minute sliding ses
         "id": 5,
         "username": "dev_patient",
         "email": "patient@retara.local",
+        "full_name": "",
         "role": "patient",
         "must_change_password": false
       }
@@ -144,6 +150,8 @@ single-use verification link. The account cannot sign in until the link is used.
 }
 ```
 - **Password rule**: at least 12 characters, containing a number and a symbol.
+- **Full name**: required, trimmed, max 150 characters; persisted as
+  `User.full_name`, returned as `full_name` by sign-in and `GET /api/auth/me/`.
 - **`201 Created`**:
 ```json
 {
@@ -174,7 +182,66 @@ Marks the patient's email as verified and activates the account. The token is si
 
 ---
 
-### 7. Role Workspaces
+### 7. Request Password Reset
+`POST /api/auth/password-reset/`
+
+Emails a single-use reset link to `{FRONTEND_URL}/reset-password?token=…`.
+Requesting a new link invalidates any older unused one for the same account.
+
+- **Auth**: Public + CSRF required (`X-CSRFToken`)
+- **Throttle**: `5/hour` per IP (scope `auth_password_reset`)
+- **Request Body**:
+```json
+{
+  "email": "patient@retara.local"
+}
+```
+- **`200 OK`** — the body is **identical for known and unknown addresses**, so
+  the endpoint cannot be used to discover which emails are registered:
+```json
+{
+  "code": "reset_requested",
+  "message": "If an account exists for that email, a password reset link is on its way. Check your inbox — the link expires in 1 hour."
+}
+```
+- **`400 Bad Request`**: `validation_error`.
+- **`429 Too Many Requests`**: `too_many_requests`.
+- The token lives in `EmailToken` with `purpose = "password_reset"` and expires
+  in 1 hour. In development the email prints to the terminal.
+
+---
+
+### 8. Confirm Password Reset
+`POST /api/auth/password-reset/confirm/`
+
+Consumes the emailed token and stores the new password. Also clears
+`failed_login_attempts` / `locked_until`, so a reset is how a locked-out user
+gets back in.
+
+- **Auth**: Public + CSRF required (`X-CSRFToken`)
+- **Throttle**: `5/hour` per IP (scope `auth_password_reset`)
+- **Password rule**: at least 12 characters, containing a number and a symbol.
+- **Request Body**:
+```json
+{
+  "token": "…",
+  "password": "New-Passw0rd!456"
+}
+```
+- **`200 OK`**:
+```json
+{
+  "code": "password_reset",
+  "message": "Your password has been changed. You can now sign in."
+}
+```
+- **`400 Bad Request`**: `invalid_token`, `token_used`, `expired_token`,
+  `weak_password`, or `validation_error`.
+- **`429 Too Many Requests`**: `too_many_requests`.
+
+---
+
+### 9. Role Workspaces
 
 Each role has one workspace endpoint guarded by a DRF permission class. The frontend renders
 `/dashboard/patient`, `/dashboard/doctor`, `/dashboard/clinic-admin`, `/dashboard/pharmacy`,
@@ -201,10 +268,33 @@ and `/dashboard/super-admin` from these responses.
     "navigation": [
       { "key": "dashboard", "label": "Dashboard" },
       { "key": "screening", "label": "Screening" }
+    ],
+    "summary": [
+      {
+        "key": "screening",
+        "label": "Screening",
+        "value": null,
+        "caption": "Your next eye check",
+        "status": "planned"
+      },
+      {
+        "key": "active_users",
+        "label": "Active users",
+        "value": "6",
+        "caption": "Across all roles",
+        "status": "live"
+      }
     ]
   }
 }
 ```
+- **`summary`** holds the dashboard cards and is built on every request by
+  `accounts.views.build_summary()`:
+  - `status: "live"` — `value` is a real count queried from the database
+    (e.g. Super Admin `active_users`).
+  - `status: "planned"` — the backing table belongs to a ticket that has not
+    landed yet (Clinic, Pharmacy, DoctorProfile, AuditLog, screening), so
+    `value` is `null` and the UI renders "Coming soon" instead of a fake `0`.
 - **`401 Unauthorized`**: no valid session.
 - **`403 Forbidden`**: authenticated with a different role:
 ```json

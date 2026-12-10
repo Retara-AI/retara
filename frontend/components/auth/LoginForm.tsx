@@ -18,6 +18,7 @@ import styles from "./AuthForm.module.css";
 interface LoginFormProps {
   reason?: string;
   registered?: boolean;
+  verified?: boolean;
 }
 
 type FormStatus = "idle" | "submitting" | "success";
@@ -36,7 +37,7 @@ function formatCountdown(seconds: number): string {
   return `${secs}s`;
 }
 
-export function LoginForm({ reason, registered }: LoginFormProps) {
+export function LoginForm({ reason, registered, verified }: LoginFormProps) {
   const router = useRouter();
   const prefersReducedMotion = useReducedMotion();
 
@@ -247,6 +248,11 @@ export function LoginForm({ reason, registered }: LoginFormProps) {
 
   const showExpiredBanner = reason === "expired" && !authError;
   const showRegisteredBanner = registered && !authError && !showExpiredBanner;
+  const showVerifiedBanner =
+    verified &&
+    !authError &&
+    !showExpiredBanner &&
+    !showRegisteredBanner;
 
   const lockRatio =
     lockTotalSeconds > 0
@@ -301,6 +307,36 @@ export function LoginForm({ reason, registered }: LoginFormProps) {
               <div className={styles.bannerContent}>
                 <p className={styles.bannerTitle}>Session expired</p>
                 <p>Your session ended due to inactivity. Please sign in again.</p>
+              </div>
+            </div>
+          )}
+
+          {showVerifiedBanner && (
+            <div
+              role="status"
+              aria-live="polite"
+              className={`${styles.banner} ${styles.bannerSuccess}`}
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                className={styles.bannerIcon}
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="9.5" stroke="currentColor" strokeWidth="1.75" />
+                <path
+                  d="M8.5 12.2L10.8 14.5L15.8 9.5"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <div className={styles.bannerContent}>
+                <p className={styles.bannerTitle}>Email verified</p>
+                <p>Your account is active. Sign in to continue.</p>
               </div>
             </div>
           )}

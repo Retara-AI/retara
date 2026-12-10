@@ -11,10 +11,11 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   const params = await searchParams;
   const reason = typeof params.reason === "string" ? params.reason : undefined;
   const registered = params.registered === "1";
+  const verified = params.verified === "1";
 
   return (
     <AuthShell>
-      <LoginForm reason={reason} registered={registered} />
+      <LoginForm reason={reason} registered={registered} verified={verified} />
     </AuthShell>
   );
 }

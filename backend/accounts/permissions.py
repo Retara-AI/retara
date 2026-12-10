@@ -103,6 +103,116 @@ WORKSPACES_BY_SLUG: dict[str, dict[str, Any]] = {
     workspace["slug"]: workspace for workspace in ROLE_WORKSPACES.values()
 }
 
+# Dashboard summary cards, served by GET /api/workspaces/<slug>/.
+#
+# status = "live"    -> the value is queried from the database on every request
+# status = "planned" -> the backing table belongs to a ticket that has not landed
+#                       yet (Clinic/Pharmacy/DoctorProfile/AuditLog/screening), so
+#                       the API returns value=null and the UI shows "Coming soon"
+#                       instead of a fake 0.
+ROLE_SUMMARY: dict[str, list[dict[str, Any]]] = {
+    RoleCode.PATIENT: [
+        {
+            "key": "screening",
+            "label": "Screening",
+            "caption": "Your next eye check",
+            "status": "planned",
+        },
+        {
+            "key": "appointments",
+            "label": "Appointments",
+            "caption": "No upcoming visits",
+            "status": "planned",
+        },
+        {
+            "key": "reports",
+            "label": "Reports",
+            "caption": "Shared by your doctor",
+            "status": "planned",
+        },
+    ],
+    RoleCode.DOCTOR: [
+        {
+            "key": "referred_screenings",
+            "label": "Referred screenings",
+            "caption": "Waiting for review",
+            "status": "planned",
+        },
+        {
+            "key": "consultations_today",
+            "label": "Today",
+            "caption": "Consultations scheduled",
+            "status": "planned",
+        },
+        {
+            "key": "patients",
+            "label": "Patients",
+            "caption": "Under your care",
+            "status": "planned",
+        },
+    ],
+    RoleCode.CLINIC_ADMIN: [
+        {
+            "key": "doctors",
+            "label": "Doctors",
+            "caption": "Active in this clinic",
+            "status": "planned",
+        },
+        {
+            "key": "appointments",
+            "label": "Appointments",
+            "caption": "Scheduled today",
+            "status": "planned",
+        },
+        {
+            "key": "clinic_setup",
+            "label": "Clinic setup",
+            "caption": "Profile and hours",
+            "status": "planned",
+        },
+    ],
+    RoleCode.PHARMACY_USER: [
+        {
+            "key": "order_requests",
+            "label": "Order requests",
+            "caption": "Awaiting fulfilment",
+            "status": "planned",
+        },
+        {
+            "key": "catalogue",
+            "label": "Catalogue",
+            "caption": "Medicines listed",
+            "status": "planned",
+        },
+        {
+            "key": "branch",
+            "label": "Branch",
+            "caption": "Pharmacy profile",
+            "status": "planned",
+        },
+    ],
+    RoleCode.SUPER_ADMIN: [
+        {
+            "key": "clinics",
+            "label": "Eye clinics",
+            "caption": "Onboarded",
+            "status": "planned",
+        },
+        {
+            "key": "pharmacies",
+            "label": "Pharmacies",
+            "caption": "Onboarded",
+            "status": "planned",
+        },
+        {
+            "key": "active_users",
+            "label": "Active users",
+            "caption": "Across all roles",
+            "status": "live",
+        },
+    ],
+}
+
 
 def user_role_code(user: User | None) -> str | None:
     if not user or not user.is_authenticated:

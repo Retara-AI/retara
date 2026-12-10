@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from datetime import timedelta
+from typing import Any
 
 from django.conf import settings
 from django.contrib.auth import login as auth_login
@@ -22,8 +23,15 @@ from rest_framework.views import APIView
 
 from .authentication import EnforceCsrfOnlyAuthentication
 from .exceptions import RetaraAPIError
-from .models import ConsentRecord, EmailToken, RoleCode, User
+from .models import (
+    PASSWORD_RESET_TOKEN_TTL,
+    ConsentRecord,
+    EmailToken,
+    RoleCode,
+    User,
+)
 from .permissions import (
+    ROLE_SUMMARY,
     WORKSPACES_BY_SLUG,
     IsClinicAdmin,
     IsDoctor,
@@ -31,7 +39,13 @@ from .permissions import (
     IsPharmacyUser,
     IsSuperAdmin,
 )
-from .serializers import LoginSerializer, RegisterSerializer, serialize_user
+from .serializers import (
+    LoginSerializer,
+    PasswordResetConfirmSerializer,
+    PasswordResetRequestSerializer,
+    RegisterSerializer,
+    serialize_user,
+)
 
 MAX_FAILED_LOGIN_ATTEMPTS = 5
 LOCKOUT_DURATION = timedelta(minutes=15)
@@ -230,6 +244,7 @@ class RegisterView(APIView):
                     username=_unique_username(data["email"]),
                     email=data["email"],
                     password=data["password"],
+                    full_name=data["full_name"],
                     role_code=RoleCode.PATIENT,
                     is_active=True,
                     is_email_verified=False,
@@ -331,6 +346,153 @@ class VerifyEmailView(APIView):
         )
 
 
+# Identical for known and unknown addresses so the endpoint cannot be used to
+# discover which emails are registered.
+PASSWORD_RESET_MESSAGE = (
+    "If an account exists for that email, a password reset link is on its way. "
+    "Check your inbox — the link expires in 1 hour."
+)
+
+
+class PasswordResetRequestView(APIView):
+    """Emails a single-use reset link. Never reveals whether the account exists."""
+
+    authentication_classes = [EnforceCsrfOnlyAuthentication]
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "auth_password_reset"
+
+    def post(self, request: Request) -> Response:
+        serializer = PasswordResetRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        email = serializer.validated_data["email"]
+
+        user = User.objects.filter(email__iexact=email).first()
+        if user is not None:
+            # Keep only the newest link so an older email cannot be used later.
+            EmailToken.objects.filter(
+                user=user,
+                purpose=EmailToken.Purpose.PASSWORD_RESET,
+                used_at__isnull=True,
+            ).delete()
+            token = EmailToken.issue(
+                user,
+                purpose=EmailToken.Purpose.PASSWORD_RESET,
+                ttl=PASSWORD_RESET_TOKEN_TTL,
+            )
+            reset_url = (
+                f"{settings.FRONTEND_URL.rstrip('/')}"
+                f"/reset-password?token={token.token}"
+            )
+            send_mail(
+                "Reset your Retara password",
+                (
+                    f"Hi {user.username},\n\n"
+                    "Use this link to choose a new password:\n"
+                    f"{reset_url}\n\n"
+                    "This link expires in 1 hour and can only be used once. If "
+                    "you did not request it, ignore this email — your password "
+                    "will not change."
+                ),
+                settings.DEFAULT_FROM_EMAIL,
+                [user.email],
+                fail_silently=False,
+            )
+
+        return Response(
+            {"code": "reset_requested", "message": PASSWORD_RESET_MESSAGE},
+            status=status.HTTP_200_OK,
+        )
+
+
+class PasswordResetConfirmView(APIView):
+    """Consumes the emailed token and stores the new password."""
+
+    authentication_classes = [EnforceCsrfOnlyAuthentication]
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "auth_password_reset"
+
+    def post(self, request: Request) -> Response:
+        serializer = PasswordResetConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        token = (
+            EmailToken.objects.select_related("user")
+            .filter(token=data["token"], purpose=EmailToken.Purpose.PASSWORD_RESET)
+            .first()
+        )
+        if token is None:
+            raise RetaraAPIError(
+                "invalid_token",
+                "This password reset link is invalid.",
+            )
+        if token.used_at is not None:
+            raise RetaraAPIError(
+                "token_used",
+                "This password reset link has already been used. Request a new one.",
+            )
+        if not token.is_valid:
+            raise RetaraAPIError(
+                "expired_token",
+                "This password reset link has expired. Request a new one.",
+            )
+
+        with transaction.atomic():
+            token.used_at = timezone.now()
+            token.save(update_fields=["used_at"])
+            user = token.user
+            user.set_password(data["password"])
+            # A reset is how a locked-out user gets back in, so clear the lock.
+            user.failed_login_attempts = 0
+            user.locked_until = None
+            user.save(
+                update_fields=[
+                    "password",
+                    "failed_login_attempts",
+                    "locked_until",
+                    "updated_at",
+                ]
+            )
+
+        return Response(
+            {
+                "code": "password_reset",
+                "message": "Your password has been changed. You can now sign in.",
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+def _live_summary_value(key: str) -> str:
+    """Real counts for the summary cards whose backing data exists in Sprint 1."""
+    if key == "active_users":
+        return str(User.objects.filter(is_active=True).count())
+    raise KeyError(f"No live summary query is registered for {key!r}.")
+
+
+def build_summary(role_code: str) -> list[dict[str, Any]]:
+    """Build the dashboard summary cards for a role.
+
+    Cards marked "live" are queried from the database; cards marked "planned"
+    return value=None so the UI can show "Coming soon" instead of a fake 0.
+    """
+    cards: list[dict[str, Any]] = []
+    for spec in ROLE_SUMMARY.get(role_code, []):
+        status_kind = spec["status"]
+        cards.append(
+            {
+                "key": spec["key"],
+                "label": spec["label"],
+                "value": _live_summary_value(spec["key"]) if status_kind == "live" else None,
+                "caption": spec["caption"],
+                "status": status_kind,
+            }
+        )
+    return cards
+
+
 class BaseWorkspaceView(APIView):
     permission_classes = [IsAuthenticated]
     workspace_slug = ""
@@ -338,7 +500,12 @@ class BaseWorkspaceView(APIView):
     def get(self, request: Request) -> Response:
         workspace = WORKSPACES_BY_SLUG[self.workspace_slug]
         return Response(
-            {"workspace": workspace},
+            {
+                "workspace": {
+                    **workspace,
+                    "summary": build_summary(workspace["role"]),
+                }
+            },
             status=status.HTTP_200_OK,
         )
 

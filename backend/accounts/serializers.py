@@ -7,6 +7,18 @@ from .models import User
 
 MIN_PASSWORD_LENGTH = 12
 
+PASSWORD_STRENGTH_MESSAGE = (
+    "Password must be at least 12 characters, including a number and a symbol."
+)
+
+
+def check_password_strength(password: str) -> None:
+    """Single source of truth for the password policy (sign-up and reset)."""
+    has_number = any(character.isdigit() for character in password)
+    has_symbol = any(not character.isalnum() for character in password)
+    if len(password) < MIN_PASSWORD_LENGTH or not has_number or not has_symbol:
+        raise RetaraAPIError("weak_password", PASSWORD_STRENGTH_MESSAGE)
+
 
 class LoginSerializer(serializers.Serializer):
     identifier = serializers.CharField(
@@ -68,18 +80,39 @@ class RegisterSerializer(serializers.Serializer):
             )
 
         password = attrs["password"]
-        has_number = any(character.isdigit() for character in password)
-        has_symbol = any(not character.isalnum() for character in password)
-        if len(password) < MIN_PASSWORD_LENGTH or not has_number or not has_symbol:
-            raise RetaraAPIError(
-                "weak_password",
-                (
-                    "Password must be at least 12 characters, "
-                    "including a number and a symbol."
-                ),
-            )
+        check_password_strength(password)
 
         return attrs
+
+
+class PasswordResetRequestSerializer(serializers.Serializer):
+    """Identifies the account for a reset link. Never reveals whether it exists."""
+
+    email = serializers.EmailField(
+        max_length=254,
+        trim_whitespace=True,
+    )
+
+    def validate_email(self, value: str) -> str:
+        return value.strip().lower()
+
+
+class PasswordResetConfirmSerializer(serializers.Serializer):
+    token = serializers.CharField(
+        max_length=64,
+        trim_whitespace=True,
+        allow_blank=False,
+    )
+    password = serializers.CharField(
+        max_length=128,
+        trim_whitespace=False,
+        allow_blank=False,
+        write_only=True,
+    )
+
+    def validate_password(self, value: str) -> str:
+        check_password_strength(value)
+        return value
 
 
 def serialize_user(user: User) -> dict[str, Any]:
@@ -87,6 +120,7 @@ def serialize_user(user: User) -> dict[str, Any]:
         "id": user.id,
         "username": user.username,
         "email": user.email,
+        "full_name": user.full_name,
         "role": user.role.code,
         "must_change_password": user.must_change_password,
     }

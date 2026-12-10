@@ -65,7 +65,9 @@ def retara_exception_handler(
         response.status_code = status.HTTP_429_TOO_MANY_REQUESTS
         response.data = {
             "code": "too_many_requests",
-            "message": "Too many sign-in attempts. Please wait a moment and try again.",
+            # Generic on purpose: this handler serves login, register and
+            # password reset, so it must not claim the limit was on sign-in.
+            "message": "Too many requests. Please wait a moment and try again.",
         }
 
     return response

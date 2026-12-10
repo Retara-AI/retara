@@ -18,40 +18,6 @@ import styles from "./WorkspaceShell.module.css";
 
 type ShellState = "loading" | "ready" | "forbidden" | "error";
 
-interface Highlight {
-  label: string;
-  value: string;
-  caption: string;
-}
-
-const WORKSPACE_HIGHLIGHTS: Record<string, Highlight[]> = {
-  patient: [
-    { label: "Screening", value: "Not started", caption: "Your next eye check" },
-    { label: "Appointments", value: "None", caption: "No upcoming visits" },
-    { label: "Reports", value: "0", caption: "Shared by your doctor" },
-  ],
-  doctor: [
-    { label: "Referred screenings", value: "0", caption: "Waiting for review" },
-    { label: "Today", value: "0", caption: "Consultations scheduled" },
-    { label: "Patients", value: "0", caption: "Under your care" },
-  ],
-  "clinic-admin": [
-    { label: "Doctors", value: "0", caption: "Active in this clinic" },
-    { label: "Appointments", value: "0", caption: "Scheduled today" },
-    { label: "Clinic setup", value: "Pending", caption: "Profile and hours" },
-  ],
-  pharmacy: [
-    { label: "Order requests", value: "0", caption: "Awaiting fulfilment" },
-    { label: "Catalogue", value: "0", caption: "Medicines listed" },
-    { label: "Branch", value: "Pending", caption: "Pharmacy profile" },
-  ],
-  "super-admin": [
-    { label: "Eye clinics", value: "0", caption: "Onboarded" },
-    { label: "Pharmacies", value: "0", caption: "Onboarded" },
-    { label: "Active users", value: "0", caption: "Across all roles" },
-  ],
-};
-
 interface WorkspaceShellProps {
   slug: string;
 }
@@ -135,7 +101,8 @@ export function WorkspaceShell({ slug }: WorkspaceShellProps) {
   }
 
   const ownSlug = user ? workspaceSlugForRole(user.role) : null;
-  const highlights = WORKSPACE_HIGHLIGHTS[slug] ?? [];
+  const summary = workspace?.summary ?? [];
+  const showingPlannedSection = activeKey !== "dashboard";
   const activeLabel =
     workspace?.navigation.find((item) => item.key === activeKey)?.label ??
     "Dashboard";
@@ -247,6 +214,7 @@ export function WorkspaceShell({ slug }: WorkspaceShellProps) {
                 <ul className={styles.navList}>
                   {workspace.navigation.map((item) => {
                     const isActive = item.key === activeKey;
+                    const isPlanned = item.key !== "dashboard";
                     return (
                       <li key={item.key}>
                         <button
@@ -257,7 +225,12 @@ export function WorkspaceShell({ slug }: WorkspaceShellProps) {
                             isActive ? styles.navItemActive : ""
                           }`}
                         >
-                          {item.label}
+                          <span>{item.label}</span>
+                          {isPlanned && (
+                            <span className={styles.soonChip} aria-label="Planned for Sprint 2">
+                              Soon
+                            </span>
+                          )}
                         </button>
                       </li>
                     );
@@ -270,12 +243,16 @@ export function WorkspaceShell({ slug }: WorkspaceShellProps) {
 
               <div className={styles.content}>
                 <section className={styles.hero}>
-                  <p className={styles.eyebrow}>{workspace.role_label} workspace</p>
+                  <p className={styles.eyebrow}>
+                    {showingPlannedSection
+                      ? "Coming in Sprint 2"
+                      : `${workspace.role_label} workspace`}
+                  </p>
                   <h1 className={styles.title}>{activeLabel}</h1>
                   <p className={styles.copy}>
-                    {activeKey === "dashboard"
-                      ? workspace.description
-                      : `${activeLabel} is part of your ${workspace.role_label} workspace. This shell is reserved for the upcoming ${activeLabel.toLowerCase()} tools.`}
+                    {showingPlannedSection
+                      ? `Nothing is loaded here yet. ${activeLabel} is scheduled for Sprint 2 and will be delivered by its own feature ticket; this shell only reserves the space for it.`
+                      : workspace.description}
                   </p>
                 </section>
 
@@ -284,12 +261,20 @@ export function WorkspaceShell({ slug }: WorkspaceShellProps) {
                     className={styles.highlightGrid}
                     aria-label="Workspace summary"
                   >
-                    {highlights.map((highlight) => (
-                      <article key={highlight.label} className={styles.card}>
-                        <p className={styles.highlightLabel}>{highlight.label}</p>
-                        <p className={styles.highlightValue}>{highlight.value}</p>
+                    {summary.map((card) => (
+                      <article key={card.key} className={styles.card}>
+                        <p className={styles.highlightLabel}>{card.label}</p>
+                        <p
+                          className={`${styles.highlightValue} ${
+                            card.status === "planned"
+                              ? styles.highlightValueMuted
+                              : ""
+                          }`}
+                        >
+                          {card.status === "planned" ? "Coming soon" : card.value}
+                        </p>
                         <p className={styles.highlightCaption}>
-                          {highlight.caption}
+                          {card.caption}
                         </p>
                       </article>
                     ))}
@@ -297,7 +282,11 @@ export function WorkspaceShell({ slug }: WorkspaceShellProps) {
                 )}
 
                 <section className={styles.card}>
-                  <h2 className={styles.sectionTitle}>What you can do here</h2>
+                  <h2 className={styles.sectionTitle}>
+                    {showingPlannedSection
+                      ? "Still to be built"
+                      : "What you can do here"}
+                  </h2>
                   <ul className={styles.checkList}>
                     {workspace.navigation
                       .filter((item) => item.key !== "dashboard")
@@ -305,9 +294,19 @@ export function WorkspaceShell({ slug }: WorkspaceShellProps) {
                         <li key={item.key} className={styles.checkItem}>
                           <span className={styles.checkDot} aria-hidden="true" />
                           {item.label}
+                          <span
+                            className={styles.soonChip}
+                            aria-label="Planned for Sprint 2"
+                          >
+                            Soon
+                          </span>
                         </li>
                       ))}
                   </ul>
+                  <p className={styles.plannedNote}>
+                    Every item above is planned for Sprint 2. None of them
+                    fetch data yet, so nothing is hidden behind a spinner.
+                  </p>
                   <p className={styles.disclaimer}>
                     Preliminary screening only. Retara never provides a medical
                     diagnosis, prescription, or dose. Always consult a qualified

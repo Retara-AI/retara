@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import {
   AnimatePresence,
   LazyMotion,
@@ -25,7 +24,6 @@ interface SignupFieldErrors {
 type SignupStatus = "idle" | "submitting" | "success";
 
 export function SignupForm() {
-  const router = useRouter();
   const prefersReducedMotion = useReducedMotion();
 
   const [fullName, setFullName] = useState("");
@@ -34,6 +32,7 @@ export function SignupForm() {
   const [acceptedTerms, setAcceptedTerms] = useState(false);
 
   const [status, setStatus] = useState<SignupStatus>("idle");
+  const [successEmail, setSuccessEmail] = useState("");
   const [fieldErrors, setFieldErrors] = useState<SignupFieldErrors>({});
   const [formError, setFormError] = useState<AuthError | null>(null);
   const [errorTriggerCount, setErrorTriggerCount] = useState(0);
@@ -106,14 +105,13 @@ export function SignupForm() {
       full_name: trimmedName,
       email: trimmedEmail,
       password,
+      terms_accepted: acceptedTerms,
+      privacy_accepted: acceptedTerms,
     });
 
     if (result.ok) {
+      setSuccessEmail(result.email || trimmedEmail);
       setStatus("success");
-      const delay = prefersReducedMotion ? 150 : 420;
-      window.setTimeout(() => {
-        router.push("/login?registered=1");
-      }, delay);
       return;
     }
 
@@ -137,13 +135,7 @@ export function SignupForm() {
       <LazyMotion features={domAnimation} strict>
         <m.div
           className={styles.card}
-          animate={
-            status === "success"
-              ? prefersReducedMotion
-                ? { opacity: 0 }
-                : { opacity: 0, y: -6 }
-              : { opacity: 1, y: 0 }
-          }
+          animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.24, ease: "easeOut" }}
         >
           <m.div {...staggerItem(0)}>
@@ -197,6 +189,45 @@ export function SignupForm() {
             )}
           </AnimatePresence>
 
+          {status === "success" ? (
+            <m.div
+              {...staggerItem(1)}
+              role="status"
+              aria-live="polite"
+              className={`${styles.banner} ${styles.bannerSuccess}`}
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                className={styles.bannerIcon}
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="9.5" stroke="currentColor" strokeWidth="1.75" />
+                <path
+                  d="M8 12.5L11 15.5L16 9.5"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <div className={styles.bannerContent}>
+                <p className={styles.bannerTitle}>Check your email</p>
+                <p>
+                  We sent a verification link to <strong>{successEmail}</strong>.
+                  Open it to activate your patient account. The link expires in
+                  24 hours.
+                </p>
+                <div className={styles.bannerActions}>
+                  <Link href="/login" className={styles.inlineActionLink}>
+                    Back to sign in
+                  </Link>
+                </div>
+              </div>
+            </m.div>
+          ) : (
           <form onSubmit={handleSubmit} className={styles.form} noValidate>
             <m.div {...staggerItem(1)}>
               <AuthField
@@ -342,7 +373,6 @@ export function SignupForm() {
                 className={[
                   styles.submitBtn,
                   status !== "idle" ? styles.submitBtnCentered : "",
-                  status === "success" ? styles.submitBtnSuccess : "",
                 ]
                   .filter(Boolean)
                   .join(" ")}
@@ -374,25 +404,6 @@ export function SignupForm() {
                     </svg>
                     <span>Creating account...</span>
                   </>
-                ) : status === "success" ? (
-                  <>
-                    <svg
-                      width="18"
-                      height="18"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      aria-hidden="true"
-                    >
-                      <path
-                        d="M5 13L9.5 17.5L19 8"
-                        stroke="currentColor"
-                        strokeWidth="2.25"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                    <span>Account created</span>
-                  </>
                 ) : (
                   <>
                     <span>Create account</span>
@@ -416,6 +427,7 @@ export function SignupForm() {
               </m.button>
             </m.div>
           </form>
+          )}
 
           <m.div {...staggerItem(6)}>
             <div className={styles.divider} />

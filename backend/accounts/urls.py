@@ -5,7 +5,44 @@ from . import views
 urlpatterns = [
     path("health/", views.HealthView.as_view(), name="health"),
     path("auth/csrf/", views.CsrfCookieView.as_view(), name="auth-csrf"),
+    path("auth/register/", views.RegisterView.as_view(), name="auth-register"),
+    path("auth/verify-email/", views.VerifyEmailView.as_view(), name="auth-verify-email"),
     path("auth/login/", views.LoginView.as_view(), name="auth-login"),
     path("auth/logout/", views.LogoutView.as_view(), name="auth-logout"),
     path("auth/me/", views.MeView.as_view(), name="auth-me"),
+    path(
+        "auth/password-reset/",
+        views.PasswordResetRequestView.as_view(),
+        name="auth-password-reset",
+    ),
+    path(
+        "auth/password-reset/confirm/",
+        views.PasswordResetConfirmView.as_view(),
+        name="auth-password-reset-confirm",
+    ),
+    path(
+        "workspaces/patient/",
+        views.PatientWorkspaceView.as_view(),
+        name="workspace-patient",
+    ),
+    path(
+        "workspaces/doctor/",
+        views.DoctorWorkspaceView.as_view(),
+        name="workspace-doctor",
+    ),
+    path(
+        "workspaces/clinic-admin/",
+        views.ClinicAdminWorkspaceView.as_view(),
+        name="workspace-clinic-admin",
+    ),
+    path(
+        "workspaces/pharmacy/",
+        views.PharmacyWorkspaceView.as_view(),
+        name="workspace-pharmacy",
+    ),
+    path(
+        "workspaces/super-admin/",
+        views.SuperAdminWorkspaceView.as_view(),
+        name="workspace-super-admin",
+    ),
 ]

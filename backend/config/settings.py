@@ -162,6 +162,8 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "DEFAULT_THROTTLE_RATES": {
         "auth_login": "20/min",
+        "auth_register": "10/min",
+        "auth_password_reset": "5/hour",
     },
     "EXCEPTION_HANDLER": "accounts.exceptions.retara_exception_handler",
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
@@ -189,8 +191,17 @@ if not DEBUG:
     X_FRAME_OPTIONS = "DENY"
 CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", "http://localhost:3000")
 CORS_ALLOW_CREDENTIALS = True
-CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS", "http://localhost:3000")
+# Both loopback spellings must be trusted: the Next dev server is commonly
+# opened at 127.0.0.1:3000 as well as localhost:3000. Django rejects any POST
+# whose Origin is missing from this list, so login/register/logout all failed
+# with 403 from 127.0.0.1 while working from localhost.
+CSRF_TRUSTED_ORIGINS = env_list(
+    "CSRF_TRUSTED_ORIGINS",
+    "http://localhost:3000,http://127.0.0.1:3000",
+)
 EMAIL_BACKEND = os.getenv(
     "EMAIL_BACKEND", "django.core.mail.backends.console.EmailBackend"
 )
 DEFAULT_FROM_EMAIL = "Retara <no-reply@retara.local>"
+
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")

@@ -3,7 +3,7 @@ from typing import Any
 from rest_framework import serializers
 
 from .exceptions import RetaraAPIError
-from .models import User
+from .models import RoleCode, User
 
 MIN_PASSWORD_LENGTH = 12
 
@@ -113,6 +113,77 @@ class PasswordResetConfirmSerializer(serializers.Serializer):
     def validate_password(self, value: str) -> str:
         check_password_strength(value)
         return value
+
+
+ALLOWED_ADMIN_CREATED_ROLES: tuple[str, ...] = (
+    RoleCode.CLINIC_ADMIN,
+    RoleCode.PHARMACY_USER,
+)
+
+
+class SuperAdminAccountCreateSerializer(serializers.Serializer):
+    email = serializers.EmailField(
+        max_length=254,
+        trim_whitespace=True,
+    )
+    username = serializers.CharField(
+        max_length=150,
+        trim_whitespace=True,
+        allow_blank=False,
+        validators=[User.username_validator],
+    )
+    role = serializers.CharField(
+        max_length=20,
+        trim_whitespace=True,
+        allow_blank=False,
+    )
+    full_name = serializers.CharField(
+        max_length=150,
+        required=False,
+        allow_blank=True,
+        trim_whitespace=True,
+        default="",
+    )
+    name = serializers.CharField(
+        max_length=150,
+        required=False,
+        allow_blank=True,
+        trim_whitespace=True,
+        default="",
+    )
+
+    def validate_email(self, value: str) -> str:
+        return value.strip().lower()
+
+    def validate_username(self, value: str) -> str:
+        username = value.strip()
+        if not username:
+            raise RetaraAPIError("validation_error", "Username is required.")
+        return username
+
+    def validate_role(self, value: str) -> str:
+        return value.strip().lower()
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if attrs["role"] not in ALLOWED_ADMIN_CREATED_ROLES:
+            raise RetaraAPIError(
+                "invalid_role",
+                "Role must be either 'clinic_admin' or 'pharmacy_user'.",
+            )
+
+        if User.objects.filter(email__iexact=attrs["email"]).exists():
+            raise RetaraAPIError(
+                "email_taken",
+                "An account with this email already exists.",
+            )
+
+        if User.objects.filter(username=attrs["username"]).exists():
+            raise RetaraAPIError(
+                "username_taken",
+                "An account with this username already exists.",
+            )
+
+        return attrs
 
 
 def serialize_user(user: User) -> dict[str, Any]:

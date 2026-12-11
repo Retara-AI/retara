@@ -45,4 +45,9 @@ urlpatterns = [
         views.SuperAdminWorkspaceView.as_view(),
         name="workspace-super-admin",
     ),
+    path(
+        "admin/accounts/",
+        views.SuperAdminAccountCreateView.as_view(),
+        name="admin-account-create",
+    ),
 ]

@@ -1,6 +1,7 @@
 from datetime import timedelta
 from decimal import Decimal
 from io import StringIO
+from unittest.mock import patch
 
 from django.apps import apps
 from django.contrib.sessions.models import Session
@@ -1148,3 +1149,303 @@ class SeedDevUsersCommandTests(APITestCase):
     def test_seed_dev_users_refuses_when_debug_false(self) -> None:
         with self.assertRaises(CommandError):
             call_command("seed_dev_users")
+
+
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class SuperAdminAccountCreateTests(APITestCase):
+    url = reverse("admin-account-create")
+
+    def setUp(self) -> None:
+        cache.clear()
+        mail.outbox.clear()
+        self.password = "Str0ng-Passw0rd!"
+        self.super_admin = User.objects.create_user(
+            username="superadmin_actor",
+            email="superadmin.actor@retara.local",
+            password=self.password,
+            role_code=RoleCode.SUPER_ADMIN,
+            is_email_verified=True,
+        )
+
+    def _logged_in_super_admin_client(self) -> tuple[APIClient, str]:
+        client = APIClient(enforce_csrf_checks=True)
+        csrf_resp = client.get(reverse("auth-csrf"))
+        self.assertEqual(csrf_resp.status_code, status.HTTP_204_NO_CONTENT)
+        csrf_token = client.cookies["csrftoken"].value
+        login_resp = client.post(
+            reverse("auth-login"),
+            {"identifier": self.super_admin.username, "password": self.password},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf_token,
+        )
+        self.assertEqual(login_resp.status_code, status.HTTP_200_OK)
+        return client, client.cookies["csrftoken"].value
+
+    def _extract_temp_password(self, body: str) -> str:
+        for line in body.splitlines():
+            if line.startswith("Temporary password: "):
+                return line.split("Temporary password: ", 1)[1].strip()
+        self.fail("Temporary password line missing from credential email.")
+
+    def test_super_admin_creates_clinic_admin_and_emails_credentials(self) -> None:
+        from .serializers import check_password_strength
+
+        client, csrf = self._logged_in_super_admin_client()
+        resp = client.post(
+            self.url,
+            {
+                "email": "  Clinic.Admin@Retara.Local  ",
+                "username": "  lahore_eye_clinic  ",
+                "role": "clinic_admin",
+                "full_name": "  Dr. Tariq Mahmood  ",
+                "name": "  Lahore Eye Clinic  ",
+            },
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        body = resp.json()
+        self.assertEqual(body["code"], "account_created")
+        self.assertEqual(body["user"]["username"], "lahore_eye_clinic")
+        self.assertEqual(body["user"]["email"], "clinic.admin@retara.local")
+        self.assertEqual(body["user"]["full_name"], "Dr. Tariq Mahmood")
+        self.assertEqual(body["user"]["role"], RoleCode.CLINIC_ADMIN)
+        self.assertTrue(body["user"]["must_change_password"])
+        self.assertNotIn("password", body["user"])
+        self.assertEqual(body["organization"]["type"], "clinic")
+        self.assertEqual(body["organization"]["name"], "Lahore Eye Clinic")
+        self.assertTrue(body["organization"]["is_active"])
+
+        created_user = User.objects.get(email="clinic.admin@retara.local")
+        self.assertEqual(created_user.created_by_id, self.super_admin.id)
+        self.assertTrue(created_user.is_active)
+        self.assertTrue(created_user.is_email_verified)
+        self.assertTrue(created_user.must_change_password)
+
+        clinic = Clinic.objects.get(admin_user=created_user)
+        self.assertEqual(clinic.id, body["organization"]["id"])
+        self.assertEqual(clinic.name, "Lahore Eye Clinic")
+        self.assertTrue(clinic.is_active)
+        self.assertIsNone(clinic.profile_completed_at)
+
+        self.assertEqual(len(mail.outbox), 1)
+        email_msg = mail.outbox[0]
+        self.assertEqual(email_msg.to, ["clinic.admin@retara.local"])
+        self.assertIn("Clinic Administrator", email_msg.body)
+        self.assertIn("Username: lahore_eye_clinic", email_msg.body)
+        self.assertIn("Email: clinic.admin@retara.local", email_msg.body)
+        self.assertIn("/login", email_msg.body)
+
+        temp_password = self._extract_temp_password(email_msg.body)
+        check_password_strength(temp_password)
+        self.assertTrue(created_user.check_password(temp_password))
+
+        # Verify the newly created Clinic Administrator can sign in with emailed credentials.
+        clinic_client = APIClient(enforce_csrf_checks=True)
+        clinic_client.get(reverse("auth-csrf"))
+        login_resp = clinic_client.post(
+            reverse("auth-login"),
+            {"identifier": "lahore_eye_clinic", "password": temp_password},
+            format="json",
+            HTTP_X_CSRFTOKEN=clinic_client.cookies["csrftoken"].value,
+        )
+        self.assertEqual(login_resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(login_resp.json()["user"]["must_change_password"])
+
+    def test_super_admin_creates_pharmacy_user_without_optional_fields(self) -> None:
+        client, csrf = self._logged_in_super_admin_client()
+        resp = client.post(
+            self.url,
+            {
+                "email": "pharmacy.branch@retara.local",
+                "username": "city_pharmacy",
+                "role": "pharmacy_user",
+            },
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        body = resp.json()
+        self.assertEqual(body["user"]["role"], RoleCode.PHARMACY_USER)
+        self.assertEqual(body["organization"]["type"], "pharmacy")
+        self.assertEqual(body["organization"]["name"], "")
+
+        created_user = User.objects.get(username="city_pharmacy")
+        self.assertEqual(created_user.created_by_id, self.super_admin.id)
+        self.assertTrue(created_user.is_active)
+        self.assertTrue(created_user.is_email_verified)
+        self.assertTrue(created_user.must_change_password)
+
+        pharmacy = Pharmacy.objects.get(user=created_user)
+        self.assertEqual(pharmacy.id, body["organization"]["id"])
+        self.assertTrue(pharmacy.is_active)
+        self.assertIsNone(pharmacy.profile_completed_at)
+
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["pharmacy.branch@retara.local"])
+        self.assertIn("Pharmacy User", mail.outbox[0].body)
+        temp_password = self._extract_temp_password(mail.outbox[0].body)
+        self.assertTrue(created_user.check_password(temp_password))
+
+    def test_unauthenticated_request_returns_401(self) -> None:
+        resp = self.client.post(
+            self.url,
+            {
+                "email": "anon@retara.local",
+                "username": "anon_clinic",
+                "role": "clinic_admin",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(resp.json()["code"], "not_authenticated")
+        self.assertFalse(User.objects.filter(email="anon@retara.local").exists())
+        self.assertEqual(Clinic.objects.count(), 0)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_non_super_admin_roles_return_403(self) -> None:
+        forbidden_roles = (
+            RoleCode.CLINIC_ADMIN,
+            RoleCode.DOCTOR,
+            RoleCode.PHARMACY_USER,
+            RoleCode.PATIENT,
+        )
+        for role_code in forbidden_roles:
+            with self.subTest(role=role_code):
+                actor = User.objects.create_user(
+                    username=f"non_sa_{role_code}",
+                    email=f"non.sa.{role_code}@retara.local",
+                    password=self.password,
+                    role_code=role_code,
+                    is_email_verified=True,
+                )
+                self.client.force_authenticate(user=actor)
+                resp = self.client.post(
+                    self.url,
+                    {
+                        "email": f"target.{role_code}@retara.local",
+                        "username": f"target_{role_code}",
+                        "role": "clinic_admin",
+                    },
+                    format="json",
+                )
+                self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+                self.assertEqual(resp.json()["code"], "forbidden")
+                self.assertFalse(
+                    User.objects.filter(username=f"target_{role_code}").exists()
+                )
+        self.assertEqual(Clinic.objects.count(), 0)
+        self.assertEqual(Pharmacy.objects.count(), 0)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_disallowed_and_unknown_roles_return_400(self) -> None:
+        self.client.force_authenticate(user=self.super_admin)
+        for bad_role in (
+            RoleCode.SUPER_ADMIN,
+            RoleCode.DOCTOR,
+            RoleCode.PATIENT,
+            "unknown_role",
+        ):
+            with self.subTest(role=bad_role):
+                resp = self.client.post(
+                    self.url,
+                    {
+                        "email": f"bad.{bad_role}@retara.local",
+                        "username": f"bad_{bad_role}",
+                        "role": bad_role,
+                    },
+                    format="json",
+                )
+                self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertEqual(resp.json()["code"], "invalid_role")
+                self.assertFalse(
+                    User.objects.filter(username=f"bad_{bad_role}").exists()
+                )
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_duplicate_email_case_insensitive_rejected_without_orphans(self) -> None:
+        User.objects.create_user(
+            username="existing_org_user",
+            email="existing.org@retara.local",
+            password=self.password,
+            role_code=RoleCode.CLINIC_ADMIN,
+        )
+        self.client.force_authenticate(user=self.super_admin)
+
+        resp = self.client.post(
+            self.url,
+            {
+                "email": "EXISTING.Org@Retara.Local",
+                "username": "fresh_clinic_username",
+                "role": "clinic_admin",
+            },
+            format="json",
+        )
+
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.json()["code"], "email_taken")
+        self.assertFalse(User.objects.filter(username="fresh_clinic_username").exists())
+        self.assertEqual(Clinic.objects.count(), 0)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_duplicate_username_rejected_without_orphans(self) -> None:
+        User.objects.create_user(
+            username="taken_org_username",
+            email="taken.org@retara.local",
+            password=self.password,
+            role_code=RoleCode.PHARMACY_USER,
+        )
+        self.client.force_authenticate(user=self.super_admin)
+
+        resp = self.client.post(
+            self.url,
+            {
+                "email": "fresh.pharmacy@retara.local",
+                "username": "  taken_org_username  ",
+                "role": "pharmacy_user",
+            },
+            format="json",
+        )
+
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.json()["code"], "username_taken")
+        self.assertFalse(
+            User.objects.filter(email="fresh.pharmacy@retara.local").exists()
+        )
+        self.assertEqual(Pharmacy.objects.count(), 0)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_email_dispatch_failure_rolls_back_user_and_organization(self) -> None:
+        self.client.force_authenticate(user=self.super_admin)
+        initial_user_count = User.objects.count()
+
+        with patch("accounts.views.send_mail", side_effect=RuntimeError("SMTP down")):
+            clinic_resp = self.client.post(
+                self.url,
+                {
+                    "email": "rollback.clinic@retara.local",
+                    "username": "rollback_clinic",
+                    "role": "clinic_admin",
+                },
+                format="json",
+            )
+            pharmacy_resp = self.client.post(
+                self.url,
+                {
+                    "email": "rollback.pharmacy@retara.local",
+                    "username": "rollback_pharmacy",
+                    "role": "pharmacy_user",
+                },
+                format="json",
+            )
+
+        self.assertEqual(clinic_resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(clinic_resp.json()["code"], "email_delivery_failed")
+        self.assertEqual(pharmacy_resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(pharmacy_resp.json()["code"], "email_delivery_failed")
+
+        self.assertEqual(User.objects.count(), initial_user_count)
+        self.assertEqual(Clinic.objects.count(), 0)
+        self.assertEqual(Pharmacy.objects.count(), 0)

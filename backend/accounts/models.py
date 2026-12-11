@@ -438,3 +438,42 @@ class Doctor(models.Model):
 
     def __str__(self) -> str:
         return self.full_name or f"Doctor #{self.pk}"
+
+
+class AuditLog(models.Model):
+    """Immutable audit trail for critical account and platform actions."""
+
+    class Action(models.TextChoices):
+        ACCOUNT_CREATED = "account_created", "Account created"
+
+    actor_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="audit_logs",
+    )
+    action = models.CharField(max_length=60)
+    entity_type = models.CharField(max_length=60)
+    entity_id = models.BigIntegerField(null=True, blank=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    changes = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "audit_log"
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["entity_type", "entity_id"], name="auditlog_entity_idx"),
+            models.Index(
+                fields=["actor_user", "created_at"],
+                name="auditlog_actor_created_idx",
+            ),
+            models.Index(
+                fields=["action", "created_at"],
+                name="auditlog_action_created_idx",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.action} on {self.entity_type}#{self.entity_id}"

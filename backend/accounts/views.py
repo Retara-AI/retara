@@ -27,6 +27,7 @@ from .authentication import EnforceCsrfOnlyAuthentication
 from .exceptions import RetaraAPIError
 from .models import (
     PASSWORD_RESET_TOKEN_TTL,
+    AuditLog,
     Clinic,
     ConsentRecord,
     EmailToken,
@@ -583,6 +584,16 @@ def _create_organization_for_role(
     raise ValueError(f"Unsupported organization role: {role_code}")
 
 
+def _client_ip(request: Request) -> str | None:
+    forwarded = request.META.get("HTTP_X_FORWARDED_FOR")
+    if forwarded:
+        candidate = forwarded.split(",", 1)[0].strip()
+        if candidate:
+            return candidate
+    remote = request.META.get("REMOTE_ADDR", "").strip()
+    return remote or None
+
+
 class SuperAdminAccountCreateView(APIView):
     """Creates clinic or pharmacy organization accounts and emails initial credentials."""
 
@@ -616,7 +627,22 @@ class SuperAdminAccountCreateView(APIView):
                     role_code,
                     data["name"],
                 )
-                # Audit hook deferred to RET-32 / S1-14.
+                AuditLog.objects.create(
+                    actor_user=request.user,
+                    action=AuditLog.Action.ACCOUNT_CREATED,
+                    entity_type="user",
+                    entity_id=user.id,
+                    ip_address=_client_ip(request),
+                    changes={
+                        "username": user.username,
+                        "email": user.email,
+                        "role": role_code,
+                        "organization_type": org_type,
+                        "organization_id": organization.id,
+                        "organization_name": organization.name,
+                        "must_change_password": user.must_change_password,
+                    },
+                )
 
                 greeting = user.full_name or user.username
                 try:

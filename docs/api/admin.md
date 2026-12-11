@@ -9,9 +9,9 @@ All mutating endpoints (`POST`) enforce Django CSRF protection (`X-CSRFToken` ma
 
 `POST /api/admin/accounts/`
 
-Creates a `Clinic Administrator` (`clinic_admin`) or `Pharmacy User` (`pharmacy_user`) account inside an atomic transaction, creates the linked `Clinic` (`clinic`) or `Pharmacy` (`pharmacy`) record, generates a random temporary password satisfying the 12-character strength policy, sets `must_change_password=True` and `created_by=<super_admin>`, and emails initial credentials to the registered address.
+Creates a `Clinic Administrator` (`clinic_admin`) or `Pharmacy User` (`pharmacy_user`) account inside an atomic transaction, creates the linked `Clinic` (`clinic`) or `Pharmacy` (`pharmacy`) record, records an immutable `AuditLog` (`audit_log`) entry (`action = "account_created"`), generates a random temporary password satisfying the 12-character strength policy, sets `must_change_password=True` and `created_by=<super_admin>`, and emails initial credentials to the registered address.
 
-If email delivery fails, the entire transaction rolls back so no orphaned `User`, `Clinic`, or `Pharmacy` row is persisted.
+If email delivery fails, the entire transaction rolls back so no orphaned `User`, `Clinic`, `Pharmacy`, or `AuditLog` row is persisted. Plaintext passwords are never stored in `AuditLog.changes`.
 
 - **Auth**: Session cookie + `X-CSRFToken` required; restricted to `super_admin` (`IsAuthenticated`, `IsSuperAdmin`).
 - **Request Body**:

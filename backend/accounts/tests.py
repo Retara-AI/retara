@@ -20,6 +20,7 @@ from rest_framework.test import APIClient, APITestCase
 
 from .models import (
     SEEDED_ROLES,
+    AuditLog,
     Clinic,
     ConsentRecord,
     Doctor,
@@ -1253,6 +1254,28 @@ class SuperAdminAccountCreateTests(APITestCase):
         self.assertEqual(login_resp.status_code, status.HTTP_200_OK)
         self.assertTrue(login_resp.json()["user"]["must_change_password"])
 
+        audit_entry = AuditLog.objects.get(
+            action=AuditLog.Action.ACCOUNT_CREATED,
+            entity_type="user",
+            entity_id=created_user.id,
+        )
+        self.assertEqual(audit_entry.actor_user_id, self.super_admin.id)
+        self.assertEqual(audit_entry.ip_address, "127.0.0.1")
+        self.assertEqual(
+            audit_entry.changes,
+            {
+                "username": "lahore_eye_clinic",
+                "email": "clinic.admin@retara.local",
+                "role": RoleCode.CLINIC_ADMIN,
+                "organization_type": "clinic",
+                "organization_id": clinic.id,
+                "organization_name": "Lahore Eye Clinic",
+                "must_change_password": True,
+            },
+        )
+        self.assertNotIn(temp_password, repr(audit_entry.changes))
+        self.assertNotIn("password", audit_entry.changes)
+
     def test_super_admin_creates_pharmacy_user_without_optional_fields(self) -> None:
         client, csrf = self._logged_in_super_admin_client()
         resp = client.post(
@@ -1289,6 +1312,18 @@ class SuperAdminAccountCreateTests(APITestCase):
         temp_password = self._extract_temp_password(mail.outbox[0].body)
         self.assertTrue(created_user.check_password(temp_password))
 
+        audit_entry = AuditLog.objects.get(
+            action=AuditLog.Action.ACCOUNT_CREATED,
+            entity_type="user",
+            entity_id=created_user.id,
+        )
+        self.assertEqual(audit_entry.actor_user_id, self.super_admin.id)
+        self.assertEqual(audit_entry.changes["role"], RoleCode.PHARMACY_USER)
+        self.assertEqual(audit_entry.changes["organization_type"], "pharmacy")
+        self.assertEqual(audit_entry.changes["organization_id"], pharmacy.id)
+        self.assertNotIn(temp_password, repr(audit_entry.changes))
+        self.assertNotIn("password", audit_entry.changes)
+
     def test_unauthenticated_request_returns_401(self) -> None:
         resp = self.client.post(
             self.url,
@@ -1303,6 +1338,7 @@ class SuperAdminAccountCreateTests(APITestCase):
         self.assertEqual(resp.json()["code"], "not_authenticated")
         self.assertFalse(User.objects.filter(email="anon@retara.local").exists())
         self.assertEqual(Clinic.objects.count(), 0)
+        self.assertEqual(AuditLog.objects.count(), 0)
         self.assertEqual(len(mail.outbox), 0)
 
     def test_non_super_admin_roles_return_403(self) -> None:
@@ -1338,6 +1374,7 @@ class SuperAdminAccountCreateTests(APITestCase):
                 )
         self.assertEqual(Clinic.objects.count(), 0)
         self.assertEqual(Pharmacy.objects.count(), 0)
+        self.assertEqual(AuditLog.objects.count(), 0)
         self.assertEqual(len(mail.outbox), 0)
 
     def test_disallowed_and_unknown_roles_return_400(self) -> None:
@@ -1363,6 +1400,7 @@ class SuperAdminAccountCreateTests(APITestCase):
                 self.assertFalse(
                     User.objects.filter(username=f"bad_{bad_role}").exists()
                 )
+        self.assertEqual(AuditLog.objects.count(), 0)
         self.assertEqual(len(mail.outbox), 0)
 
     def test_duplicate_email_case_insensitive_rejected_without_orphans(self) -> None:
@@ -1388,6 +1426,7 @@ class SuperAdminAccountCreateTests(APITestCase):
         self.assertEqual(resp.json()["code"], "email_taken")
         self.assertFalse(User.objects.filter(username="fresh_clinic_username").exists())
         self.assertEqual(Clinic.objects.count(), 0)
+        self.assertEqual(AuditLog.objects.count(), 0)
         self.assertEqual(len(mail.outbox), 0)
 
     def test_duplicate_username_rejected_without_orphans(self) -> None:
@@ -1415,6 +1454,7 @@ class SuperAdminAccountCreateTests(APITestCase):
             User.objects.filter(email="fresh.pharmacy@retara.local").exists()
         )
         self.assertEqual(Pharmacy.objects.count(), 0)
+        self.assertEqual(AuditLog.objects.count(), 0)
         self.assertEqual(len(mail.outbox), 0)
 
     def test_email_dispatch_failure_rolls_back_user_and_organization(self) -> None:
@@ -1449,3 +1489,44 @@ class SuperAdminAccountCreateTests(APITestCase):
         self.assertEqual(User.objects.count(), initial_user_count)
         self.assertEqual(Clinic.objects.count(), 0)
         self.assertEqual(Pharmacy.objects.count(), 0)
+        self.assertEqual(AuditLog.objects.count(), 0)
+
+
+class AuditLogModelTests(APITestCase):
+    def test_audit_log_table_name_immutable_admin_and_set_null_actor(self) -> None:
+        from django.contrib.admin.sites import site
+        from django.test import RequestFactory
+
+        self.assertEqual(AuditLog._meta.db_table, "audit_log")
+
+        actor = User.objects.create_user(
+            username="audit_actor",
+            email="audit.actor@retara.local",
+            password="Str0ng-Passw0rd!",
+            role_code=RoleCode.PATIENT,
+        )
+        entry = AuditLog.objects.create(
+            actor_user=actor,
+            action=AuditLog.Action.ACCOUNT_CREATED,
+            entity_type="user",
+            entity_id=99,
+            ip_address="2001:db8::1",
+            changes={"username": "example"},
+        )
+        self.assertEqual(entry.ip_address, "2001:db8::1")
+        self.assertEqual(entry.changes, {"username": "example"})
+
+        actor.delete()
+        entry.refresh_from_db()
+        self.assertIsNone(entry.actor_user)
+
+        admin_instance = site._registry[AuditLog]
+        req = RequestFactory().get("/admin/")
+        req.user = User.objects.create_superuser(
+            username="audit_admin_check",
+            email="audit.admin@retara.local",
+            password="Str0ng-Passw0rd!",
+        )
+        self.assertFalse(admin_instance.has_add_permission(req))
+        self.assertFalse(admin_instance.has_change_permission(req, entry))
+        self.assertFalse(admin_instance.has_delete_permission(req, entry))

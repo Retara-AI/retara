@@ -8,7 +8,8 @@ from django.conf import settings
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.contrib.auth.models import PermissionsMixin
 from django.contrib.auth.validators import UnicodeUsernameValidator
-from django.db import models
+from django.core.exceptions import ValidationError
+from django.db import models, transaction
 from django.db.models.functions import Lower
 from django.utils import timezone
 
@@ -160,7 +161,27 @@ class User(AbstractBaseUser, PermissionsMixin):
     def save(self, *args: Any, **kwargs: Any) -> None:
         self.username = self.username.strip()
         self.email = self.email.strip().lower()
-        super().save(*args, **kwargs)
+        self.full_name = self.full_name.strip()
+
+        update_fields = kwargs.get("update_fields")
+        should_sync_doctor = (
+            self.pk is not None
+            and (update_fields is None or "full_name" in update_fields)
+            and bool(self.role_id)
+            and self.role.code == RoleCode.DOCTOR
+        )
+        if not should_sync_doctor:
+            super().save(*args, **kwargs)
+            return
+
+        with transaction.atomic():
+            super().save(*args, **kwargs)
+            Doctor.objects.filter(user_id=self.pk).exclude(
+                full_name=self.full_name
+            ).update(full_name=self.full_name, updated_at=timezone.now())
+            cached_doctor = self._state.fields_cache.get("doctor_profile")
+            if cached_doctor is not None:
+                cached_doctor.full_name = self.full_name
 
     def __str__(self) -> str:
         return self.username
@@ -229,3 +250,191 @@ class EmailToken(models.Model):
 
     def __str__(self) -> str:
         return f"{self.get_purpose_display()} token for {self.user_id}"
+
+
+def _validate_user_role(
+    user: User | None,
+    expected_role_code: str,
+    field_name: str,
+) -> None:
+    """Reject profile/organization links whose user does not hold the required role."""
+    if user is None:
+        return
+    if not user.role_id or user.role.code != expected_role_code:
+        raise ValidationError(
+            {
+                field_name: f"User must have the '{expected_role_code}' role.",
+            }
+        )
+
+
+class Clinic(models.Model):
+    """Eye clinic organization administered by a single Clinic Administrator user."""
+
+    admin_user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="administered_clinic",
+    )
+    name = models.CharField(max_length=150, blank=True, default="")
+    city = models.CharField(max_length=80, blank=True, default="")
+    address = models.CharField(max_length=255, blank=True, default="")
+    phone = models.CharField(max_length=30, blank=True, default="")
+    contact_email = models.EmailField(max_length=254, blank=True, default="")
+    description = models.TextField(blank=True, default="")
+    is_active = models.BooleanField(default=True)
+    profile_completed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "clinic"
+        ordering = ["id"]
+
+    def clean(self) -> None:
+        super().clean()
+        if self.admin_user_id is not None:
+            _validate_user_role(
+                self.admin_user,
+                RoleCode.CLINIC_ADMIN,
+                "admin_user",
+            )
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        self.name = self.name.strip()
+        self.city = self.city.strip()
+        self.address = self.address.strip()
+        self.phone = self.phone.strip()
+        self.contact_email = self.contact_email.strip().lower()
+        self.description = self.description.strip()
+        if self.admin_user_id is not None:
+            _validate_user_role(
+                self.admin_user,
+                RoleCode.CLINIC_ADMIN,
+                "admin_user",
+            )
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return self.name or f"Clinic #{self.pk}"
+
+
+class Pharmacy(models.Model):
+    """Pharmacy branch operated by a single Pharmacy User."""
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="pharmacy",
+    )
+    name = models.CharField(max_length=150, blank=True, default="")
+    city = models.CharField(max_length=80, blank=True, default="")
+    address = models.CharField(max_length=255, blank=True, default="")
+    phone = models.CharField(max_length=30, blank=True, default="")
+    is_active = models.BooleanField(default=True)
+    profile_completed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "pharmacy"
+        ordering = ["id"]
+
+    def clean(self) -> None:
+        super().clean()
+        if self.user_id is not None:
+            _validate_user_role(self.user, RoleCode.PHARMACY_USER, "user")
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        self.name = self.name.strip()
+        self.city = self.city.strip()
+        self.address = self.address.strip()
+        self.phone = self.phone.strip()
+        if self.user_id is not None:
+            _validate_user_role(self.user, RoleCode.PHARMACY_USER, "user")
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return self.name or f"Pharmacy #{self.pk}"
+
+
+class Doctor(models.Model):
+    """Doctor profile linked 1:1 to a Doctor user and belonging to a Clinic."""
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="doctor_profile",
+    )
+    clinic = models.ForeignKey(
+        Clinic,
+        on_delete=models.PROTECT,
+        related_name="doctors",
+    )
+    full_name = models.CharField(max_length=150, blank=True, default="")
+    specialty = models.CharField(max_length=100, blank=True, default="")
+    city = models.CharField(max_length=80, blank=True, default="")
+    consultation_fee = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    license_number = models.CharField(max_length=60, blank=True, default="")
+    experience_years = models.PositiveSmallIntegerField(null=True, blank=True)
+    bio = models.TextField(blank=True, default="")
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "doctor"
+        ordering = ["id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(consultation_fee__isnull=True)
+                    | models.Q(consultation_fee__gte=0)
+                ),
+                name="doctor_consultation_fee_gte_0",
+            ),
+        ]
+
+    def clean(self) -> None:
+        super().clean()
+        if self.user_id is not None:
+            _validate_user_role(self.user, RoleCode.DOCTOR, "user")
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        self.full_name = self.full_name.strip()
+        self.specialty = self.specialty.strip()
+        self.city = self.city.strip()
+        self.license_number = self.license_number.strip()
+        self.bio = self.bio.strip()
+
+        if self.user_id is not None:
+            _validate_user_role(self.user, RoleCode.DOCTOR, "user")
+
+        update_fields = kwargs.get("update_fields")
+        sync_name = self.user_id is not None and (
+            update_fields is None or "full_name" in update_fields
+        )
+        if not sync_name:
+            super().save(*args, **kwargs)
+            return
+
+        with transaction.atomic():
+            # User.full_name is canonical; inherit it when omitted here and mirror
+            # explicit Doctor name updates back to User atomically to prevent drift.
+            if not self.full_name and self.user.full_name:
+                self.full_name = self.user.full_name.strip()
+            elif self.full_name != self.user.full_name:
+                User.objects.filter(pk=self.user_id).update(
+                    full_name=self.full_name,
+                    updated_at=timezone.now(),
+                )
+                self.user.full_name = self.full_name
+            super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return self.full_name or f"Doctor #{self.pk}"

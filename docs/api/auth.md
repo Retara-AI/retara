@@ -304,4 +304,4 @@ and `/dashboard/super-admin` from these responses.
 }
 ```
 
-See `docs/sprint1/role_permission_matrix.md` for the full matrix.
+See `docs/sprint1/role_permission_matrix.md` for the full matrix, and `docs/api/admin.md` for Super Admin organization account creation (`POST /api/admin/accounts/`).

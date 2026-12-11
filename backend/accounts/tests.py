@@ -1,20 +1,33 @@
 from datetime import timedelta
+from decimal import Decimal
 from io import StringIO
 
 from django.apps import apps
 from django.contrib.sessions.models import Session
 from django.core import mail
 from django.core.cache import cache
+from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import IntegrityError, transaction
+from django.db.models import ProtectedError
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient, APITestCase
 
-from .models import SEEDED_ROLES, ConsentRecord, EmailToken, Role, RoleCode, User
+from .models import (
+    SEEDED_ROLES,
+    Clinic,
+    ConsentRecord,
+    Doctor,
+    EmailToken,
+    Pharmacy,
+    Role,
+    RoleCode,
+    User,
+)
 
 
 class AuthModelAndSeedTests(APITestCase):
@@ -77,6 +90,273 @@ class AuthModelAndSeedTests(APITestCase):
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
                 User.objects.filter(pk=user.pk).update(failed_login_attempts=-1)
+
+
+class OrganizationAndDoctorModelTests(APITestCase):
+    def setUp(self) -> None:
+        self.password = "Str0ng-Passw0rd!"
+        self.clinic_admin = User.objects.create_user(
+            username="clinic_admin_1",
+            email="clinic1@retara.local",
+            password=self.password,
+            role_code=RoleCode.CLINIC_ADMIN,
+            is_email_verified=True,
+        )
+        self.pharmacy_user = User.objects.create_user(
+            username="pharmacy_user_1",
+            email="pharmacy1@retara.local",
+            password=self.password,
+            role_code=RoleCode.PHARMACY_USER,
+            is_email_verified=True,
+        )
+        self.doctor_user = User.objects.create_user(
+            username="doctor_1",
+            email="doctor1@retara.local",
+            password=self.password,
+            full_name="Dr. Ayesha Khan",
+            role_code=RoleCode.DOCTOR,
+            is_email_verified=True,
+        )
+        self.patient_user = User.objects.create_user(
+            username="patient_1",
+            email="patient1@retara.local",
+            password=self.password,
+            role_code=RoleCode.PATIENT,
+            is_email_verified=True,
+        )
+
+    def test_db_table_names_match_erd(self) -> None:
+        self.assertEqual(Clinic._meta.db_table, "clinic")
+        self.assertEqual(Pharmacy._meta.db_table, "pharmacy")
+        self.assertEqual(Doctor._meta.db_table, "doctor")
+
+    def test_clinic_pharmacy_and_doctor_relationships_and_defaults(self) -> None:
+        clinic = Clinic.objects.create(
+            admin_user=self.clinic_admin,
+            name="  Retara Eye Care  ",
+            city="Lahore",
+            contact_email="Contact@Retara.Local",
+        )
+        pharmacy = Pharmacy.objects.create(
+            user=self.pharmacy_user,
+            name="Vision Pharmacy",
+            city="Lahore",
+        )
+        second_doctor_user = User.objects.create_user(
+            username="doctor_2",
+            email="doctor2@retara.local",
+            password=self.password,
+            full_name="Dr. Hamza Tariq",
+            role_code=RoleCode.DOCTOR,
+            is_email_verified=True,
+        )
+        doctor_one = Doctor.objects.create(
+            user=self.doctor_user,
+            clinic=clinic,
+            specialty="Retina",
+            city="Lahore",
+            consultation_fee=Decimal("2500.50"),
+            experience_years=8,
+        )
+        doctor_two = Doctor.objects.create(
+            user=second_doctor_user,
+            clinic=clinic,
+        )
+
+        self.assertEqual(clinic.name, "Retara Eye Care")
+        self.assertEqual(clinic.contact_email, "contact@retara.local")
+        self.assertTrue(clinic.is_active)
+        self.assertIsNone(clinic.profile_completed_at)
+        self.assertEqual(self.clinic_admin.administered_clinic, clinic)
+
+        self.assertTrue(pharmacy.is_active)
+        self.assertIsNone(pharmacy.profile_completed_at)
+        self.assertEqual(self.pharmacy_user.pharmacy, pharmacy)
+
+        self.assertEqual(self.doctor_user.doctor_profile, doctor_one)
+        self.assertEqual(clinic.doctors.count(), 2)
+        self.assertEqual(doctor_one.consultation_fee, Decimal("2500.50"))
+        self.assertEqual(doctor_one.experience_years, 8)
+        self.assertTrue(doctor_one.is_active)
+        self.assertEqual(doctor_two.full_name, "Dr. Hamza Tariq")
+        self.assertIsNone(doctor_two.consultation_fee)
+        self.assertIsNone(doctor_two.experience_years)
+        self.assertEqual(doctor_two.license_number, "")
+
+    def test_one_to_one_uniqueness_enforced_at_database(self) -> None:
+        clinic = Clinic.objects.create(admin_user=self.clinic_admin, name="Clinic A")
+        Pharmacy.objects.create(user=self.pharmacy_user, name="Pharmacy A")
+        Doctor.objects.create(user=self.doctor_user, clinic=clinic)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Clinic.objects.bulk_create(
+                    [Clinic(admin_user=self.clinic_admin, name="Duplicate Clinic")]
+                )
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Pharmacy.objects.bulk_create(
+                    [Pharmacy(user=self.pharmacy_user, name="Duplicate Pharmacy")]
+                )
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Doctor.objects.bulk_create(
+                    [Doctor(user=self.doctor_user, clinic=clinic)]
+                )
+
+    def test_protect_deletion_behavior(self) -> None:
+        clinic = Clinic.objects.create(admin_user=self.clinic_admin, name="Clinic A")
+        Pharmacy.objects.create(user=self.pharmacy_user, name="Pharmacy A")
+        Doctor.objects.create(user=self.doctor_user, clinic=clinic)
+
+        with self.assertRaises(ProtectedError):
+            self.clinic_admin.delete()
+        with self.assertRaises(ProtectedError):
+            self.pharmacy_user.delete()
+        with self.assertRaises(ProtectedError):
+            self.doctor_user.delete()
+        with self.assertRaises(ProtectedError):
+            clinic.delete()
+
+    def test_role_validation_on_clean_and_save(self) -> None:
+        invalid_clinic = Clinic(admin_user=self.patient_user, name="Bad Clinic")
+        with self.assertRaises(ValidationError) as clinic_err:
+            invalid_clinic.full_clean()
+        self.assertIn("admin_user", clinic_err.exception.message_dict)
+        with self.assertRaises(ValidationError):
+            Clinic.objects.create(admin_user=self.doctor_user, name="Bad Clinic 2")
+
+        invalid_pharmacy = Pharmacy(user=self.clinic_admin, name="Bad Pharmacy")
+        with self.assertRaises(ValidationError) as pharm_err:
+            invalid_pharmacy.full_clean()
+        self.assertIn("user", pharm_err.exception.message_dict)
+        with self.assertRaises(ValidationError):
+            Pharmacy.objects.create(user=self.patient_user, name="Bad Pharmacy 2")
+
+        clinic = Clinic.objects.create(admin_user=self.clinic_admin, name="Valid Clinic")
+        invalid_doctor = Doctor(user=self.patient_user, clinic=clinic)
+        with self.assertRaises(ValidationError) as doc_err:
+            invalid_doctor.full_clean()
+        self.assertIn("user", doc_err.exception.message_dict)
+        with self.assertRaises(ValidationError):
+            Doctor.objects.create(user=self.pharmacy_user, clinic=clinic)
+
+    def test_doctor_fee_and_experience_non_negative_constraints(self) -> None:
+        clinic = Clinic.objects.create(admin_user=self.clinic_admin, name="Clinic A")
+        doctor = Doctor.objects.create(
+            user=self.doctor_user,
+            clinic=clinic,
+            consultation_fee=Decimal("0.00"),
+            experience_years=0,
+        )
+        self.assertEqual(doctor.consultation_fee, Decimal("0.00"))
+        self.assertEqual(doctor.experience_years, 0)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Doctor.objects.filter(pk=doctor.pk).update(
+                    consultation_fee=Decimal("-1.00")
+                )
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Doctor.objects.filter(pk=doctor.pk).update(experience_years=-1)
+
+    def test_doctor_license_number_is_not_unique_per_erd(self) -> None:
+        clinic = Clinic.objects.create(admin_user=self.clinic_admin, name="Clinic A")
+        second_doctor_user = User.objects.create_user(
+            username="doctor_shared_lic",
+            email="doctor.shared@retara.local",
+            password=self.password,
+            role_code=RoleCode.DOCTOR,
+        )
+        d1 = Doctor.objects.create(
+            user=self.doctor_user,
+            clinic=clinic,
+            license_number="PMDC-12345",
+        )
+        d2 = Doctor.objects.create(
+            user=second_doctor_user,
+            clinic=clinic,
+            license_number="PMDC-12345",
+        )
+        self.assertEqual(d1.license_number, d2.license_number)
+
+    def test_doctor_full_name_synchronizes_atomically_with_user_full_name(self) -> None:
+        clinic = Clinic.objects.create(admin_user=self.clinic_admin, name="Clinic A")
+        doctor = Doctor.objects.create(user=self.doctor_user, clinic=clinic)
+        self.assertEqual(doctor.full_name, "Dr. Ayesha Khan")
+
+        self.doctor_user.full_name = "Dr. Ayesha Raza"
+        self.doctor_user.save(update_fields=["full_name", "updated_at"])
+        doctor.refresh_from_db()
+        self.assertEqual(doctor.full_name, "Dr. Ayesha Raza")
+
+        doctor.full_name = "Dr. A. Raza"
+        doctor.save()
+        self.doctor_user.refresh_from_db()
+        self.assertEqual(self.doctor_user.full_name, "Dr. A. Raza")
+
+        # Clearing Doctor.full_name falls back to canonical User.full_name.
+        doctor.full_name = ""
+        doctor.save()
+        doctor.refresh_from_db()
+        self.doctor_user.refresh_from_db()
+        self.assertEqual(doctor.full_name, "Dr. A. Raza")
+        self.assertEqual(self.doctor_user.full_name, "Dr. A. Raza")
+
+        # Creating Doctor with explicit name populates an empty User.full_name.
+        unnamed_doc_user = User.objects.create_user(
+            username="doctor_unnamed",
+            email="doctor.unnamed@retara.local",
+            password=self.password,
+            role_code=RoleCode.DOCTOR,
+        )
+        named_doctor = Doctor.objects.create(
+            user=unnamed_doc_user,
+            clinic=clinic,
+            full_name="Dr. Bilal Ahmed",
+        )
+        unnamed_doc_user.refresh_from_db()
+        self.assertEqual(named_doctor.full_name, "Dr. Bilal Ahmed")
+        self.assertEqual(unnamed_doc_user.full_name, "Dr. Bilal Ahmed")
+
+    def test_entity_and_user_is_active_flags_are_independent(self) -> None:
+        clinic = Clinic.objects.create(admin_user=self.clinic_admin, name="Clinic A")
+        doctor = Doctor.objects.create(user=self.doctor_user, clinic=clinic)
+
+        doctor.is_active = False
+        doctor.save(update_fields=["is_active", "updated_at"])
+        self.doctor_user.refresh_from_db()
+        self.assertFalse(doctor.is_active)
+        self.assertTrue(self.doctor_user.is_active)
+
+        # Reactivate doctor profile, then deactivate User to prove User -> Doctor independence.
+        doctor.is_active = True
+        doctor.save(update_fields=["is_active", "updated_at"])
+        self.doctor_user.is_active = False
+        self.doctor_user.save(update_fields=["is_active", "updated_at"])
+        doctor.refresh_from_db()
+        self.assertFalse(self.doctor_user.is_active)
+        self.assertTrue(doctor.is_active)
+
+    def test_unrelated_user_save_does_not_query_role_or_doctor(self) -> None:
+        clinic = Clinic.objects.create(admin_user=self.clinic_admin, name="Clinic A")
+        Doctor.objects.create(user=self.doctor_user, clinic=clinic)
+
+        # Load without UserManager's select_related("role") so role is uncached.
+        uncached_doctor_user = User.objects.select_related(None).get(
+            pk=self.doctor_user.pk
+        )
+        self.assertFalse(User.role.is_cached(uncached_doctor_user))
+
+        uncached_doctor_user.last_login = timezone.now()
+        with self.assertNumQueries(1):
+            uncached_doctor_user.save(update_fields=["last_login"])
+
+        self.assertFalse(User.role.is_cached(uncached_doctor_user))
 
 
 class AuthApiTests(APITestCase):

@@ -50,4 +50,14 @@ urlpatterns = [
         views.SuperAdminAccountCreateView.as_view(),
         name="admin-account-create",
     ),
+    path(
+        "doctors/",
+        views.DoctorListView.as_view(),
+        name="doctor-list",
+    ),
+    path(
+        "doctors/me/profile/",
+        views.DoctorMeProfileView.as_view(),
+        name="doctor-me-profile",
+    ),
 ]

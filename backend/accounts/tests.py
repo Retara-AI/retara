@@ -21,6 +21,7 @@ from rest_framework.test import APIClient, APITestCase
 from .models import (
     SEEDED_ROLES,
     AuditLog,
+    AvailabilitySlot,
     Clinic,
     ConsentRecord,
     Doctor,
@@ -1530,3 +1531,296 @@ class AuditLogModelTests(APITestCase):
         self.assertFalse(admin_instance.has_add_permission(req))
         self.assertFalse(admin_instance.has_change_permission(req, entry))
         self.assertFalse(admin_instance.has_delete_permission(req, entry))
+
+
+class DoctorProfileApiTests(APITestCase):
+    me_profile_url = reverse("doctor-me-profile")
+    list_url = reverse("doctor-list")
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.password = "Str0ng-Passw0rd!"
+        self.clinic_admin = User.objects.create_user(
+            username="doc_clinic_admin",
+            email="doc.clinic@retara.local",
+            password=self.password,
+            role_code=RoleCode.CLINIC_ADMIN,
+            is_email_verified=True,
+        )
+        self.clinic = Clinic.objects.create(
+            admin_user=self.clinic_admin,
+            name="Lahore Retina Institute",
+            city="Lahore",
+        )
+        self.doctor_user = User.objects.create_user(
+            username="doc_profile_user",
+            email="doc.profile@retara.local",
+            password=self.password,
+            full_name="Dr. Sara Malik",
+            role_code=RoleCode.DOCTOR,
+            created_by=self.clinic_admin,
+            is_email_verified=True,
+        )
+        self.doctor = Doctor.objects.create(
+            user=self.doctor_user,
+            clinic=self.clinic,
+            specialty="General Ophthalmology",
+            city="Lahore",
+            consultation_fee=Decimal("1500.00"),
+            is_active=True,
+        )
+
+    def test_doctor_can_get_and_patch_own_profile_with_availability(self) -> None:
+        self.client.force_authenticate(user=self.doctor_user)
+
+        get_resp = self.client.get(self.me_profile_url)
+        self.assertEqual(get_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(get_resp.json()["doctor"]["full_name"], "Dr. Sara Malik")
+        self.assertEqual(get_resp.json()["doctor"]["clinic_name"], "Lahore Retina Institute")
+        self.assertEqual(get_resp.json()["doctor"]["availability"], [])
+
+        patch_resp = self.client.patch(
+            self.me_profile_url,
+            {
+                "full_name": "  Dr. Sara M. Khan  ",
+                "specialty": "  Vitreoretinal Surgery  ",
+                "city": "  Karachi  ",
+                "fee": "3200.50",
+                "license_number": "PMDC-99881",
+                "experience_years": 9,
+                "bio": "Retina and diabetic eye care specialist.",
+                "availability": [
+                    {
+                        "slot_start": "2026-12-20T09:00:00Z",
+                        "slot_end": "2026-12-20T09:30:00Z",
+                    },
+                    {
+                        "slot_start": "2026-12-20T10:00:00Z",
+                        "slot_end": "2026-12-20T10:30:00Z",
+                    },
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(patch_resp.status_code, status.HTTP_200_OK)
+        body = patch_resp.json()["doctor"]
+        self.assertEqual(body["full_name"], "Dr. Sara M. Khan")
+        self.assertEqual(body["specialty"], "Vitreoretinal Surgery")
+        self.assertEqual(body["city"], "Karachi")
+        self.assertEqual(body["consultation_fee"], "3200.50")
+        self.assertEqual(body["fee"], "3200.50")
+        self.assertEqual(body["license_number"], "PMDC-99881")
+        self.assertEqual(body["experience_years"], 9)
+        self.assertEqual(len(body["availability"]), 2)
+
+        self.doctor.refresh_from_db()
+        self.doctor_user.refresh_from_db()
+        self.assertEqual(self.doctor.full_name, "Dr. Sara M. Khan")
+        self.assertEqual(self.doctor_user.full_name, "Dr. Sara M. Khan")
+        self.assertEqual(self.doctor.specialty, "Vitreoretinal Surgery")
+        self.assertEqual(self.doctor.city, "Karachi")
+        self.assertEqual(self.doctor.consultation_fee, Decimal("3200.50"))
+        self.assertEqual(AvailabilitySlot.objects.filter(doctor=self.doctor).count(), 2)
+
+        # Updating specialty alone preserves existing availability slots.
+        second_patch = self.client.patch(
+            self.me_profile_url,
+            {"specialty": "Medical Retina"},
+            format="json",
+        )
+        self.assertEqual(second_patch.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(second_patch.json()["doctor"]["availability"]), 2)
+
+    def test_doctor_profile_resolves_when_created_by_clinic_admin_without_profile_row(
+        self,
+    ) -> None:
+        fresh_doc_user = User.objects.create_user(
+            username="fresh_doc",
+            email="fresh.doc@retara.local",
+            password=self.password,
+            full_name="Dr. Fresh",
+            role_code=RoleCode.DOCTOR,
+            created_by=self.clinic_admin,
+            is_email_verified=True,
+        )
+        self.client.force_authenticate(user=fresh_doc_user)
+        resp = self.client.get(self.me_profile_url)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.json()["doctor"]["clinic_id"], self.clinic.id)
+        self.assertTrue(Doctor.objects.filter(user=fresh_doc_user).exists())
+
+    def test_doctor_cannot_hijack_clinic_id(self) -> None:
+        other_admin = User.objects.create_user(
+            username="other_clinic_admin",
+            email="other.clinic@retara.local",
+            password=self.password,
+            role_code=RoleCode.CLINIC_ADMIN,
+        )
+        other_clinic = Clinic.objects.create(admin_user=other_admin, name="Other Clinic")
+
+        self.client.force_authenticate(user=self.doctor_user)
+        resp = self.client.patch(
+            self.me_profile_url,
+            {"clinic_id": other_clinic.id, "city": "Islamabad"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.doctor.refresh_from_db()
+        self.assertEqual(self.doctor.clinic_id, self.clinic.id)
+        self.assertEqual(self.doctor.city, "Islamabad")
+
+    def test_doctor_profile_validation_errors(self) -> None:
+        self.client.force_authenticate(user=self.doctor_user)
+
+        neg_fee = self.client.patch(
+            self.me_profile_url,
+            {"consultation_fee": "-10.00"},
+            format="json",
+        )
+        self.assertEqual(neg_fee.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(neg_fee.json()["code"], "validation_error")
+
+        bad_range = self.client.patch(
+            self.me_profile_url,
+            {
+                "availability": [
+                    {
+                        "slot_start": "2026-12-20T10:00:00Z",
+                        "slot_end": "2026-12-20T09:00:00Z",
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(bad_range.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(bad_range.json()["code"], "invalid_availability")
+
+        overlap = self.client.patch(
+            self.me_profile_url,
+            {
+                "availability": [
+                    {
+                        "slot_start": "2026-12-20T09:00:00Z",
+                        "slot_end": "2026-12-20T10:00:00Z",
+                    },
+                    {
+                        "slot_start": "2026-12-20T09:30:00Z",
+                        "slot_end": "2026-12-20T10:30:00Z",
+                    },
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(overlap.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(overlap.json()["code"], "overlapping_availability")
+
+        oversized = self.client.patch(
+            self.me_profile_url,
+            {"specialty": "x" * 101},
+            format="json",
+        )
+        self.assertEqual(oversized.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(oversized.json()["code"], "validation_error")
+
+    def test_doctor_profile_authorization_enforcement(self) -> None:
+        anon_get = self.client.get(self.me_profile_url)
+        self.assertEqual(anon_get.status_code, status.HTTP_401_UNAUTHORIZED)
+        anon_patch = self.client.patch(self.me_profile_url, {"city": "Lahore"}, format="json")
+        self.assertEqual(anon_patch.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        for role_code in (
+            RoleCode.PATIENT,
+            RoleCode.CLINIC_ADMIN,
+            RoleCode.PHARMACY_USER,
+            RoleCode.SUPER_ADMIN,
+        ):
+            with self.subTest(role=role_code):
+                actor = User.objects.create_user(
+                    username=f"not_doc_{role_code}",
+                    email=f"not.doc.{role_code}@retara.local",
+                    password=self.password,
+                    role_code=role_code,
+                    is_email_verified=True,
+                )
+                self.client.force_authenticate(user=actor)
+                self.assertEqual(
+                    self.client.get(self.me_profile_url).status_code,
+                    status.HTTP_403_FORBIDDEN,
+                )
+                self.assertEqual(
+                    self.client.patch(
+                        self.me_profile_url, {"city": "Lahore"}, format="json"
+                    ).status_code,
+                    status.HTTP_403_FORBIDDEN,
+                )
+
+    def test_doctor_directory_returns_only_active_doctors_and_filters(self) -> None:
+        inactive_doc_user = User.objects.create_user(
+            username="inactive_doc",
+            email="inactive.doc@retara.local",
+            password=self.password,
+            full_name="Dr. Hidden Inactive",
+            role_code=RoleCode.DOCTOR,
+        )
+        Doctor.objects.create(
+            user=inactive_doc_user,
+            clinic=self.clinic,
+            specialty="Retina",
+            city="Lahore",
+            is_active=False,
+        )
+
+        second_active_user = User.objects.create_user(
+            username="active_doc_2",
+            email="active.doc2@retara.local",
+            password=self.password,
+            full_name="Dr. Hamza Noor",
+            role_code=RoleCode.DOCTOR,
+        )
+        Doctor.objects.create(
+            user=second_active_user,
+            clinic=self.clinic,
+            specialty="Glaucoma",
+            city="Karachi",
+            is_active=True,
+        )
+
+        # Unauthenticated rejected with 401.
+        self.assertEqual(
+            self.client.get(self.list_url).status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
+
+        patient = User.objects.create_user(
+            username="searching_patient",
+            email="search.patient@retara.local",
+            password=self.password,
+            role_code=RoleCode.PATIENT,
+            is_email_verified=True,
+        )
+        self.client.force_authenticate(user=patient)
+
+        all_active = self.client.get(self.list_url)
+        self.assertEqual(all_active.status_code, status.HTTP_200_OK)
+        names = [item["full_name"] for item in all_active.json()["results"]]
+        self.assertEqual(names, ["Dr. Sara Malik", "Dr. Hamza Noor"])
+        self.assertNotIn("Dr. Hidden Inactive", names)
+        self.assertNotIn("email", all_active.json()["results"][0])
+
+        by_city = self.client.get(f"{self.list_url}?city=karachi")
+        self.assertEqual(
+            [item["full_name"] for item in by_city.json()["results"]],
+            ["Dr. Hamza Noor"],
+        )
+
+        by_specialty = self.client.get(f"{self.list_url}?specialty=glaucoma")
+        self.assertEqual(
+            [item["full_name"] for item in by_specialty.json()["results"]],
+            ["Dr. Hamza Noor"],
+        )
+
+        by_query = self.client.get(f"{self.list_url}?q=sara")
+        self.assertEqual(
+            [item["full_name"] for item in by_query.json()["results"]],
+            ["Dr. Sara Malik"],
+        )

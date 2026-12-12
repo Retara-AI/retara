@@ -2,7 +2,17 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.forms import UserChangeForm, UserCreationForm
 
-from .models import AuditLog, Clinic, ConsentRecord, Doctor, EmailToken, Pharmacy, Role, User
+from .models import (
+    AuditLog,
+    AvailabilitySlot,
+    Clinic,
+    ConsentRecord,
+    Doctor,
+    EmailToken,
+    Pharmacy,
+    Role,
+    User,
+)
 
 
 class CustomUserCreationForm(UserCreationForm):
@@ -160,6 +170,15 @@ class AuditLogAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None) -> bool:
         return False
+
+
+@admin.register(AvailabilitySlot)
+class AvailabilitySlotAdmin(admin.ModelAdmin):
+    list_display = ("id", "doctor", "slot_start", "slot_end", "created_at")
+    list_filter = ("doctor",)
+    search_fields = ("doctor__full_name", "doctor__user__username")
+    autocomplete_fields = ("doctor",)
+    readonly_fields = ("created_at",)
 
 
 @admin.register(User)

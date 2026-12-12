@@ -438,3 +438,85 @@ class Doctor(models.Model):
 
     def __str__(self) -> str:
         return self.full_name or f"Doctor #{self.pk}"
+
+
+class AuditLog(models.Model):
+    """Immutable audit trail for critical account and platform actions."""
+
+    class Action(models.TextChoices):
+        ACCOUNT_CREATED = "account_created", "Account created"
+
+    actor_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="audit_logs",
+    )
+    action = models.CharField(max_length=60)
+    entity_type = models.CharField(max_length=60)
+    entity_id = models.BigIntegerField(null=True, blank=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    changes = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "audit_log"
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["entity_type", "entity_id"], name="auditlog_entity_idx"),
+            models.Index(
+                fields=["actor_user", "created_at"],
+                name="auditlog_actor_created_idx",
+            ),
+            models.Index(
+                fields=["action", "created_at"],
+                name="auditlog_action_created_idx",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.action} on {self.entity_type}#{self.entity_id}"
+
+
+class AvailabilitySlot(models.Model):
+    """Bookable availability window offered by a doctor (ERD: AVAILABILITY_SLOT)."""
+
+    doctor = models.ForeignKey(
+        Doctor,
+        on_delete=models.CASCADE,
+        related_name="availability_slots",
+    )
+    slot_start = models.DateTimeField()
+    slot_end = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "availability_slot"
+        ordering = ["slot_start", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(slot_end__gt=models.F("slot_start")),
+                name="availabilityslot_end_gt_start",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["doctor", "slot_start"],
+                name="avail_doctor_start_idx",
+            ),
+        ]
+
+    def clean(self) -> None:
+        super().clean()
+        if (
+            self.slot_start is not None
+            and self.slot_end is not None
+            and self.slot_end <= self.slot_start
+        ):
+            raise ValidationError(
+                {"slot_end": "Slot end time must be after slot start time."}
+            )
+
+    def __str__(self) -> str:
+        return f"Doctor #{self.doctor_id}: {self.slot_start} - {self.slot_end}"

@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { WorkspaceShell } from "@/components/dashboard/WorkspaceShell";
 
 const WORKSPACE_SLUGS = new Set([
@@ -21,6 +21,9 @@ export default async function WorkspacePage({
   params: Promise<{ workspace: string }>;
 }) {
   const { workspace } = await params;
+  if (workspace === "doctor") {
+    redirect("/doctor");
+  }
   if (!WORKSPACE_SLUGS.has(workspace)) {
     notFound();
   }

@@ -91,6 +91,9 @@ export type AuthErrorCode =
   | "not_authenticated"
   | "forbidden"
   | "email_taken"
+  | "username_taken"
+  | "invalid_role"
+  | "email_delivery_failed"
   | "consent_required"
   | "weak_password"
   | "invalid_token"
@@ -265,7 +268,7 @@ function extractErrorPayload(data: unknown): ApiErrorPayload {
     message: typeof record.message === "string" ? record.message : undefined,
     retry_after_seconds:
       typeof record.retry_after_seconds === "number" &&
-      Number.isFinite(record.retry_after_seconds)
+        Number.isFinite(record.retry_after_seconds)
         ? Math.max(0, Math.ceil(record.retry_after_seconds))
         : undefined,
   };
@@ -447,8 +450,8 @@ export async function login(payload: LoginRequest): Promise<LoginResult> {
       // account made a plain CSRF rejection read as "Account disabled".
       const code =
         err.code === "account_disabled" ||
-        err.code === "email_not_verified" ||
-        err.code === "forbidden"
+          err.code === "email_not_verified" ||
+          err.code === "forbidden"
           ? err.code
           : "forbidden";
       return {
@@ -968,6 +971,175 @@ export async function getWorkspace(slug: string): Promise<WorkspaceResult> {
       error: {
         code: "network_error",
         message: "Unable to reach the server to load this workspace.",
+        retryable: true,
+      },
+    };
+  }
+}
+
+export type OrganizationType = "clinic" | "pharmacy";
+export type AdminCreatedRole = "clinic_admin" | "pharmacy_user";
+
+export interface AdminCreatedOrganization {
+  type: OrganizationType;
+  id: number;
+  name: string;
+  is_active: boolean;
+}
+
+export interface CreateSuperAdminAccountRequest {
+  email: string;
+  username: string;
+  role: AdminCreatedRole;
+  full_name?: string;
+  name?: string;
+}
+
+export type CreateSuperAdminAccountResult =
+  | {
+    ok: true;
+    message: string;
+    user: AuthUser;
+    organization: AdminCreatedOrganization;
+  }
+  | { ok: false; unauthenticated?: true; forbidden?: true; error: AuthError };
+
+export async function createSuperAdminAccount(
+  payload: CreateSuperAdminAccountRequest
+): Promise<CreateSuperAdminAccountResult> {
+  const email = payload.email.trim().toLowerCase();
+  const username = payload.username.trim();
+  const fullName = (payload.full_name ?? "").trim();
+  const name = (payload.name ?? "").trim();
+
+  if (IS_MOCK_MODE) {
+    await wait(MOCK_DELAY_MS);
+    const orgType: OrganizationType =
+      payload.role === "clinic_admin" ? "clinic" : "pharmacy";
+    return {
+      ok: true,
+      message: "Account created and initial credentials emailed.",
+      user: {
+        id: Date.now(),
+        username,
+        email,
+        full_name: fullName,
+        role: payload.role,
+        must_change_password: true,
+      },
+      organization: {
+        type: orgType,
+        id: Math.floor(1000 + Math.random() * 9000),
+        name,
+        is_active: true,
+      },
+    };
+  }
+
+  try {
+    const response = await apiFetch("/api/admin/accounts/", {
+      method: "POST",
+      body: JSON.stringify({
+        email,
+        username,
+        role: payload.role,
+        full_name: fullName,
+        name,
+      }),
+      skipUnauthorizedRedirect: true,
+    });
+
+    const data = await parseJsonSafe(response);
+    if (response.status === 201 || response.ok) {
+      const record = data as {
+        message?: string;
+        user?: Partial<AuthUser>;
+        organization?: Partial<AdminCreatedOrganization>;
+      } | null;
+      const user = parseAuthUser(record);
+      const org = record?.organization;
+      if (
+        user &&
+        org &&
+        (org.type === "clinic" || org.type === "pharmacy") &&
+        typeof org.id === "number"
+      ) {
+        return {
+          ok: true,
+          message:
+            record?.message ??
+            "Account created and initial credentials emailed.",
+          user,
+          organization: {
+            type: org.type,
+            id: org.id,
+            name: typeof org.name === "string" ? org.name : "",
+            is_active: Boolean(org.is_active ?? true),
+          },
+        };
+      }
+    }
+
+    const err = extractErrorPayload(data);
+    if (response.status === 401) {
+      return {
+        ok: false,
+        unauthenticated: true,
+        error: {
+          code: "not_authenticated",
+          status: 401,
+          message:
+            err.message ?? "Your session has expired. Please sign in again.",
+        },
+      };
+    }
+
+    if (response.status === 403) {
+      return {
+        ok: false,
+        forbidden: true,
+        error: {
+          code: "forbidden",
+          status: 403,
+          message:
+            err.message ??
+            "You do not have permission to create organization accounts.",
+        },
+      };
+    }
+
+    const knownCodes: AuthErrorCode[] = [
+      "email_taken",
+      "username_taken",
+      "invalid_role",
+      "validation_error",
+      "email_delivery_failed",
+    ];
+    const code =
+      err.code && knownCodes.includes(err.code as AuthErrorCode)
+        ? (err.code as AuthErrorCode)
+        : response.status === 400
+          ? "validation_error"
+          : "server_error";
+
+    return {
+      ok: false,
+      error: {
+        code,
+        status: response.status,
+        message:
+          err.message ??
+          "We couldn't create the account right now. Please review the fields and try again.",
+        retryable: response.status >= 500,
+      },
+    };
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "network_error",
+        message:
+          "We couldn't reach the server. Check your connection and try again.",
         retryable: true,
       },
     };

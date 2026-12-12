@@ -1,16 +1,16 @@
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
-from accounts.models import Role, RoleCode, User
+from accounts.models import Clinic, Doctor, Pharmacy, Role, RoleCode, User
 
 DEV_PASSWORD = "dev-only-pass-123"
 
-DEV_USERS: tuple[tuple[str, str, str], ...] = (
-    ("dev_superadmin", "superadmin@retara.local", RoleCode.SUPER_ADMIN),
-    ("dev_clinic", "clinic@retara.local", RoleCode.CLINIC_ADMIN),
-    ("dev_doctor", "doctor@retara.local", RoleCode.DOCTOR),
-    ("dev_pharmacy", "pharmacy@retara.local", RoleCode.PHARMACY_USER),
-    ("dev_patient", "patient@retara.local", RoleCode.PATIENT),
+DEV_USERS: tuple[tuple[str, str, str, str], ...] = (
+    ("dev_superadmin", "superadmin@retara.local", RoleCode.SUPER_ADMIN, "Dev Super Admin"),
+    ("dev_clinic", "clinic@retara.local", RoleCode.CLINIC_ADMIN, "Dev Clinic Admin"),
+    ("dev_doctor", "doctor@retara.local", RoleCode.DOCTOR, "Dr. Dev Doctor"),
+    ("dev_pharmacy", "pharmacy@retara.local", RoleCode.PHARMACY_USER, "Dev Pharmacy User"),
+    ("dev_patient", "patient@retara.local", RoleCode.PATIENT, "Dev Patient"),
 )
 
 
@@ -21,12 +21,14 @@ class Command(BaseCommand):
         if not settings.DEBUG:
             raise CommandError("Refusing to run seed_dev_users when DEBUG is False.")
 
-        for username, email, role_code in DEV_USERS:
+        seeded_users: dict[str, User] = {}
+        for username, email, role_code, full_name in DEV_USERS:
             role = Role.objects.get(code=role_code)
             user, created = User.objects.get_or_create(
                 username=username,
                 defaults={
                     "email": email,
+                    "full_name": full_name,
                     "role": role,
                     "is_active": True,
                     "is_email_verified": True,
@@ -41,3 +43,31 @@ class Command(BaseCommand):
                 )
             else:
                 self.stdout.write(f"Already exists: {username} ({role.name})")
+            seeded_users[role_code] = user
+
+        clinic, _ = Clinic.objects.get_or_create(
+            admin_user=seeded_users[RoleCode.CLINIC_ADMIN],
+            defaults={
+                "name": "Retara Dev Eye Clinic",
+                "city": "Lahore",
+                "is_active": True,
+            },
+        )
+        Pharmacy.objects.get_or_create(
+            user=seeded_users[RoleCode.PHARMACY_USER],
+            defaults={
+                "name": "Retara Dev Pharmacy",
+                "city": "Lahore",
+                "is_active": True,
+            },
+        )
+        Doctor.objects.get_or_create(
+            user=seeded_users[RoleCode.DOCTOR],
+            defaults={
+                "clinic": clinic,
+                "full_name": seeded_users[RoleCode.DOCTOR].full_name,
+                "specialty": "General Ophthalmology",
+                "city": "Lahore",
+                "is_active": True,
+            },
+        )

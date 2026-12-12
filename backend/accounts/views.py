@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import math
+import secrets
+import string
 from datetime import timedelta
 from typing import Any
 
@@ -25,12 +27,16 @@ from .authentication import EnforceCsrfOnlyAuthentication
 from .exceptions import RetaraAPIError
 from .models import (
     PASSWORD_RESET_TOKEN_TTL,
+    AuditLog,
+    Clinic,
     ConsentRecord,
     EmailToken,
+    Pharmacy,
     RoleCode,
     User,
 )
 from .permissions import (
+    ROLE_LABELS,
     ROLE_SUMMARY,
     WORKSPACES_BY_SLUG,
     IsClinicAdmin,
@@ -44,6 +50,7 @@ from .serializers import (
     PasswordResetConfirmSerializer,
     PasswordResetRequestSerializer,
     RegisterSerializer,
+    SuperAdminAccountCreateSerializer,
     serialize_user,
 )
 
@@ -533,3 +540,158 @@ class PharmacyWorkspaceView(BaseWorkspaceView):
 class SuperAdminWorkspaceView(BaseWorkspaceView):
     permission_classes = [IsAuthenticated, IsSuperAdmin]
     workspace_slug = "super-admin"
+
+
+INITIAL_PASSWORD_SYMBOLS = "!@#$%^&*-_"
+INITIAL_PASSWORD_ALPHABET = (
+    string.ascii_uppercase
+    + string.ascii_lowercase
+    + string.digits
+    + INITIAL_PASSWORD_SYMBOLS
+)
+
+
+class _EmailDeliveryError(Exception):
+    """Signals credential-email dispatch failure so transaction.atomic rolls back."""
+
+
+def _generate_initial_password(length: int = 16) -> str:
+    """Generate a temporary password that satisfies check_password_strength."""
+    rng = secrets.SystemRandom()
+    chars = [
+        secrets.choice(string.ascii_uppercase),
+        secrets.choice(string.ascii_lowercase),
+        secrets.choice(string.digits),
+        secrets.choice(INITIAL_PASSWORD_SYMBOLS),
+    ]
+    chars.extend(
+        secrets.choice(INITIAL_PASSWORD_ALPHABET)
+        for _ in range(max(0, length - len(chars)))
+    )
+    rng.shuffle(chars)
+    return "".join(chars)
+
+
+def _create_organization_for_role(
+    user: User,
+    role_code: str,
+    org_name: str,
+) -> tuple[str, Clinic | Pharmacy]:
+    if role_code == RoleCode.CLINIC_ADMIN:
+        return "clinic", Clinic.objects.create(admin_user=user, name=org_name)
+    if role_code == RoleCode.PHARMACY_USER:
+        return "pharmacy", Pharmacy.objects.create(user=user, name=org_name)
+    raise ValueError(f"Unsupported organization role: {role_code}")
+
+
+def _client_ip(request: Request) -> str | None:
+    forwarded = request.META.get("HTTP_X_FORWARDED_FOR")
+    if forwarded:
+        candidate = forwarded.split(",", 1)[0].strip()
+        if candidate:
+            return candidate
+    remote = request.META.get("REMOTE_ADDR", "").strip()
+    return remote or None
+
+
+class SuperAdminAccountCreateView(APIView):
+    """Creates clinic or pharmacy organization accounts and emails initial credentials."""
+
+    permission_classes = [IsAuthenticated, IsSuperAdmin]
+
+    def post(self, request: Request) -> Response:
+        serializer = SuperAdminAccountCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        role_code: str = data["role"]
+        initial_password = _generate_initial_password()
+        role_label = ROLE_LABELS[role_code]
+        login_url = f"{settings.FRONTEND_URL.rstrip('/')}/login"
+
+        try:
+            with transaction.atomic():
+                user = User.objects.create_user(
+                    username=data["username"],
+                    email=data["email"],
+                    password=initial_password,
+                    full_name=data["full_name"],
+                    role_code=role_code,
+                    created_by=request.user,
+                    is_active=True,
+                    is_email_verified=True,
+                    must_change_password=True,
+                )
+                org_type, organization = _create_organization_for_role(
+                    user,
+                    role_code,
+                    data["name"],
+                )
+                AuditLog.objects.create(
+                    actor_user=request.user,
+                    action=AuditLog.Action.ACCOUNT_CREATED,
+                    entity_type="user",
+                    entity_id=user.id,
+                    ip_address=_client_ip(request),
+                    changes={
+                        "username": user.username,
+                        "email": user.email,
+                        "role": role_code,
+                        "organization_type": org_type,
+                        "organization_id": organization.id,
+                        "organization_name": organization.name,
+                        "must_change_password": user.must_change_password,
+                    },
+                )
+
+                greeting = user.full_name or user.username
+                try:
+                    send_mail(
+                        "Your Retara organization account credentials",
+                        (
+                            f"Hi {greeting},\n\n"
+                            f"A {role_label} account has been created for you on Retara.\n\n"
+                            f"Sign in at: {login_url}\n"
+                            f"Username: {user.username}\n"
+                            f"Email: {user.email}\n"
+                            f"Temporary password: {initial_password}\n\n"
+                            "For your security, you will be required to change this "
+                            "password when you sign in for the first time."
+                        ),
+                        settings.DEFAULT_FROM_EMAIL,
+                        [user.email],
+                        fail_silently=False,
+                    )
+                except Exception as exc:
+                    raise _EmailDeliveryError() from exc
+        except IntegrityError as exc:
+            if User.objects.filter(email__iexact=data["email"]).exists():
+                raise RetaraAPIError(
+                    "email_taken",
+                    "An account with this email already exists.",
+                ) from exc
+            raise RetaraAPIError(
+                "username_taken",
+                "An account with this username already exists.",
+            ) from exc
+        except _EmailDeliveryError as exc:
+            raise RetaraAPIError(
+                "email_delivery_failed",
+                "Could not deliver initial credentials email. No account was created.",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            ) from exc
+
+        return Response(
+            {
+                "code": "account_created",
+                "message": "Account created and initial credentials emailed.",
+                "user": serialize_user(user),
+                "organization": {
+                    "type": org_type,
+                    "id": organization.id,
+                    "name": organization.name,
+                    "is_active": organization.is_active,
+                },
+            },
+            status=status.HTTP_201_CREATED,
+        )

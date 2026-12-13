@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   getMe,
   logout,
-  workspaceSlugForRole,
+  roleToPath,
   type AuthUser,
 } from "@/lib/api/auth";
 import { RetaraLogo } from "@/components/auth/RetaraLogo";
@@ -124,7 +124,7 @@ export function SuperAdminShell({
       }
 
       if (me.user.role !== "super_admin") {
-        router.replace(`/dashboard/${workspaceSlugForRole(me.user.role)}`);
+        router.replace(roleToPath(me.user.role));
         return;
       }
 

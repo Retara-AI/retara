@@ -9,7 +9,7 @@ import {
   getMe,
   getWorkspace,
   logout,
-  workspaceSlugForRole,
+  roleToPath,
   type AuthUser,
   type Workspace,
 } from "@/lib/api/auth";
@@ -100,7 +100,7 @@ export function WorkspaceShell({ slug }: WorkspaceShellProps) {
     setLoggingOut(false);
   }
 
-  const ownSlug = user ? workspaceSlugForRole(user.role) : null;
+  const ownPath = user ? roleToPath(user.role) : null;
   const summary = workspace?.summary ?? [];
   const showingPlannedSection = activeKey !== "dashboard";
   const activeLabel =
@@ -189,8 +189,8 @@ export function WorkspaceShell({ slug }: WorkspaceShellProps) {
                 This workspace belongs to a different role, so the page and the
                 workspace API both denied the request.
               </p>
-              {ownSlug && (
-                <Link href={`/dashboard/${ownSlug}`} className={styles.primaryLink}>
+              {ownPath && (
+                <Link href={ownPath} className={styles.primaryLink}>
                   Go to my {user ? formatRoleLabel(user.role) : ""} workspace
                 </Link>
               )}

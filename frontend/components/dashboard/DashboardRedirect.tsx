@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { getMe, workspaceSlugForRole } from "@/lib/api/auth";
+import { getMe, roleToPath } from "@/lib/api/auth";
 import styles from "./WorkspaceShell.module.css";
 
 export function DashboardRedirect() {
@@ -18,7 +18,7 @@ export function DashboardRedirect() {
       if (!active) return;
 
       if (result.ok) {
-        router.replace(`/dashboard/${workspaceSlugForRole(result.user.role)}`);
+        router.replace(roleToPath(result.user.role));
         return;
       }
 
@@ -42,7 +42,7 @@ export function DashboardRedirect() {
     setError(null);
     void getMe({ redirectOn401: true }).then((result) => {
       if (result.ok) {
-        router.replace(`/dashboard/${workspaceSlugForRole(result.user.role)}`);
+        router.replace(roleToPath(result.user.role));
         return;
       }
       if (result.unauthenticated) {

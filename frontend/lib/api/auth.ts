@@ -29,6 +29,13 @@ export function workspaceSlugForRole(role: UserRole): string {
   return ROLE_WORKSPACE_SLUGS[role];
 }
 
+export function roleToPath(role: UserRole): string {
+  if (role === "super_admin") {
+    return "/super-admin";
+  }
+  return `/dashboard/${workspaceSlugForRole(role)}`;
+}
+
 export interface WorkspaceNavItem {
   key: string;
   label: string;

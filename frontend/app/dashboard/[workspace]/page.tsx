@@ -7,7 +7,6 @@ const WORKSPACE_SLUGS = new Set([
   "doctor",
   "clinic-admin",
   "pharmacy",
-  "super-admin",
 ]);
 
 export const metadata: Metadata = {
@@ -21,6 +20,9 @@ export default async function WorkspacePage({
   params: Promise<{ workspace: string }>;
 }) {
   const { workspace } = await params;
+  if (workspace === "super-admin") {
+    redirect("/super-admin");
+  }
   if (workspace === "doctor") {
     redirect("/doctor");
   }

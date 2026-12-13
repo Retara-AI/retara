@@ -11,7 +11,7 @@ import {
   m,
   useReducedMotion,
 } from "motion/react";
-import { getMe, login, type AuthError } from "@/lib/api/auth";
+import { getMe, login, roleToPath, type AuthError } from "@/lib/api/auth";
 import { AuthField } from "./AuthField";
 import styles from "./AuthForm.module.css";
 
@@ -70,7 +70,7 @@ export function LoginForm({ reason, registered, verified }: LoginFormProps) {
       if (me.ok) {
         const destination = me.user.must_change_password
           ? "/change-password"
-          : "/dashboard";
+          : roleToPath(me.user.role);
         router.replace(destination);
         return;
       }
@@ -153,7 +153,7 @@ export function LoginForm({ reason, registered, verified }: LoginFormProps) {
       setStatus("success");
       const destination = result.user.must_change_password
         ? "/change-password"
-        : "/dashboard";
+        : roleToPath(result.user.role);
 
       const transitionDelay = prefersReducedMotion ? 120 : 380;
       window.setTimeout(() => {

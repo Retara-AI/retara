@@ -20,10 +20,18 @@
   - `frontend/app/super-admin/pharmacies/page.tsx`
   - `frontend/app/super-admin/audit/page.tsx`
   - `frontend/app/super-admin/settings/page.tsx`
+- PR review fix — unified `super_admin` routing to `/super-admin`:
+  - Added `roleToPath(role)` in `frontend/lib/api/auth.ts` returning `/super-admin` for `super_admin` and `/dashboard/<slug>` for all other roles.
+  - Updated `LoginForm.tsx` (existing session check and post-login redirect), `DashboardRedirect.tsx`, `WorkspaceShell.tsx`, and `SuperAdminShell.tsx` to use `roleToPath(...)`.
+  - Removed `"super-admin"` from `WORKSPACE_SLUGS` in `frontend/app/dashboard/[workspace]/page.tsx` and added an immediate server-side `redirect("/super-admin")` when `/dashboard/super-admin` is visited directly.
 
 ## Files touched
 - `frontend/lib/api/auth.ts`
 - `frontend/proxy.ts`
+- `frontend/components/auth/LoginForm.tsx`
+- `frontend/components/dashboard/DashboardRedirect.tsx`
+- `frontend/components/dashboard/WorkspaceShell.tsx`
+- `frontend/app/dashboard/[workspace]/page.tsx`
 - `frontend/components/super-admin/SuperAdminShell.tsx` (new)
 - `frontend/components/super-admin/SuperAdminShell.module.css` (new)
 - `frontend/components/super-admin/OrganizationDirectory.tsx` (new)
@@ -44,7 +52,7 @@ From `frontend/`:
 ## Decisions and assumptions
 - Excluded unbacked Figma modal fields (`Registration number`, `Clinic address`, `Drug license number`, `Branch address`) so the UI strictly matches `POST /api/admin/accounts/` and the RET-29 schema.
 - Since no list/analytics GET endpoint exists yet in Sprint 1, `/super-admin/clinics` and `/super-admin/pharmacies` track records created in the current browser session and `/super-admin` labels its monitoring cards as UI previews.
-- Kept `DashboardRedirect` and `/dashboard/[workspace]` untouched so existing `AUTH-05` behavior and tests remain intact.
+- Updated `LoginForm`, `DashboardRedirect`, `WorkspaceShell`, and `/dashboard/super-admin` so `super_admin` always routes to `/super-admin` instead of the old `/dashboard/super-admin` placeholder, while preserving `/dashboard/<slug>` for all other roles.
 
 ## Problems met and how they were fixed
 - Installed `frontend` npm dependencies via `npm ci` so `eslint`, `tsc`, and `next build` could run locally.

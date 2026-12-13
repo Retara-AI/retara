@@ -2,7 +2,17 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.forms import UserChangeForm, UserCreationForm
 
-from .models import Clinic, ConsentRecord, Doctor, EmailToken, Pharmacy, Role, User
+from .models import (
+    AuditLog,
+    AvailabilitySlot,
+    Clinic,
+    ConsentRecord,
+    Doctor,
+    EmailToken,
+    Pharmacy,
+    Role,
+    User,
+)
 
 
 class CustomUserCreationForm(UserCreationForm):
@@ -122,6 +132,53 @@ class DoctorAdmin(admin.ModelAdmin):
     )
     autocomplete_fields = ("user", "clinic")
     readonly_fields = ("created_at", "updated_at")
+
+
+@admin.register(AuditLog)
+class AuditLogAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "action",
+        "actor_user",
+        "entity_type",
+        "entity_id",
+        "ip_address",
+        "created_at",
+    )
+    list_filter = ("action", "entity_type", "created_at")
+    search_fields = (
+        "action",
+        "entity_type",
+        "actor_user__username",
+        "actor_user__email",
+    )
+    readonly_fields = (
+        "actor_user",
+        "action",
+        "entity_type",
+        "entity_id",
+        "ip_address",
+        "changes",
+        "created_at",
+    )
+
+    def has_add_permission(self, request) -> bool:
+        return False
+
+    def has_change_permission(self, request, obj=None) -> bool:
+        return False
+
+    def has_delete_permission(self, request, obj=None) -> bool:
+        return False
+
+
+@admin.register(AvailabilitySlot)
+class AvailabilitySlotAdmin(admin.ModelAdmin):
+    list_display = ("id", "doctor", "slot_start", "slot_end", "created_at")
+    list_filter = ("doctor",)
+    search_fields = ("doctor__full_name", "doctor__user__username")
+    autocomplete_fields = ("doctor",)
+    readonly_fields = ("created_at",)
 
 
 @admin.register(User)

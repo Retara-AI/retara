@@ -1,9 +1,10 @@
+from decimal import Decimal
 from typing import Any
 
 from rest_framework import serializers
 
 from .exceptions import RetaraAPIError
-from .models import User
+from .models import Doctor, RoleCode, User
 
 MIN_PASSWORD_LENGTH = 12
 
@@ -115,6 +116,77 @@ class PasswordResetConfirmSerializer(serializers.Serializer):
         return value
 
 
+ALLOWED_ADMIN_CREATED_ROLES: tuple[str, ...] = (
+    RoleCode.CLINIC_ADMIN,
+    RoleCode.PHARMACY_USER,
+)
+
+
+class SuperAdminAccountCreateSerializer(serializers.Serializer):
+    email = serializers.EmailField(
+        max_length=254,
+        trim_whitespace=True,
+    )
+    username = serializers.CharField(
+        max_length=150,
+        trim_whitespace=True,
+        allow_blank=False,
+        validators=[User.username_validator],
+    )
+    role = serializers.CharField(
+        max_length=20,
+        trim_whitespace=True,
+        allow_blank=False,
+    )
+    full_name = serializers.CharField(
+        max_length=150,
+        required=False,
+        allow_blank=True,
+        trim_whitespace=True,
+        default="",
+    )
+    name = serializers.CharField(
+        max_length=150,
+        required=False,
+        allow_blank=True,
+        trim_whitespace=True,
+        default="",
+    )
+
+    def validate_email(self, value: str) -> str:
+        return value.strip().lower()
+
+    def validate_username(self, value: str) -> str:
+        username = value.strip()
+        if not username:
+            raise RetaraAPIError("validation_error", "Username is required.")
+        return username
+
+    def validate_role(self, value: str) -> str:
+        return value.strip().lower()
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if attrs["role"] not in ALLOWED_ADMIN_CREATED_ROLES:
+            raise RetaraAPIError(
+                "invalid_role",
+                "Role must be either 'clinic_admin' or 'pharmacy_user'.",
+            )
+
+        if User.objects.filter(email__iexact=attrs["email"]).exists():
+            raise RetaraAPIError(
+                "email_taken",
+                "An account with this email already exists.",
+            )
+
+        if User.objects.filter(username=attrs["username"]).exists():
+            raise RetaraAPIError(
+                "username_taken",
+                "An account with this username already exists.",
+            )
+
+        return attrs
+
+
 def serialize_user(user: User) -> dict[str, Any]:
     return {
         "id": user.id,
@@ -123,4 +195,153 @@ def serialize_user(user: User) -> dict[str, Any]:
         "full_name": user.full_name,
         "role": user.role.code,
         "must_change_password": user.must_change_password,
+    }
+
+
+class AvailabilitySlotInputSerializer(serializers.Serializer):
+    slot_start = serializers.DateTimeField()
+    slot_end = serializers.DateTimeField()
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if attrs["slot_end"] <= attrs["slot_start"]:
+            raise RetaraAPIError(
+                "invalid_availability",
+                "Each availability slot must end after it starts.",
+            )
+        return attrs
+
+
+class DoctorProfileUpdateSerializer(serializers.Serializer):
+    full_name = serializers.CharField(
+        max_length=150,
+        required=False,
+        allow_blank=True,
+        trim_whitespace=True,
+    )
+    specialty = serializers.CharField(
+        max_length=100,
+        required=False,
+        allow_blank=True,
+        trim_whitespace=True,
+    )
+    city = serializers.CharField(
+        max_length=80,
+        required=False,
+        allow_blank=True,
+        trim_whitespace=True,
+    )
+    consultation_fee = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    fee = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    license_number = serializers.CharField(
+        max_length=60,
+        required=False,
+        allow_blank=True,
+        trim_whitespace=True,
+    )
+    experience_years = serializers.IntegerField(
+        min_value=0,
+        max_value=80,
+        required=False,
+        allow_null=True,
+    )
+    bio = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        trim_whitespace=True,
+    )
+    availability = serializers.ListField(
+        child=AvailabilitySlotInputSerializer(),
+        required=False,
+    )
+
+    def validate_availability(
+        self, slots: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        ordered = sorted(slots, key=lambda item: item["slot_start"])
+        for idx in range(1, len(ordered)):
+            if ordered[idx]["slot_start"] < ordered[idx - 1]["slot_end"]:
+                raise RetaraAPIError(
+                    "overlapping_availability",
+                    "Availability slots cannot overlap.",
+                )
+        return ordered
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if "fee" in attrs and "consultation_fee" not in attrs:
+            attrs["consultation_fee"] = attrs.pop("fee")
+        elif "fee" in attrs and "consultation_fee" in attrs:
+            attrs.pop("fee")
+        return attrs
+
+
+def _serialize_availability(doctor: Doctor) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": slot.id,
+            "slot_start": slot.slot_start.isoformat(),
+            "slot_end": slot.slot_end.isoformat(),
+        }
+        for slot in doctor.availability_slots.all()
+    ]
+
+
+def serialize_doctor_profile(doctor: Doctor) -> dict[str, Any]:
+    fee_str = (
+        f"{doctor.consultation_fee:.2f}"
+        if doctor.consultation_fee is not None
+        else None
+    )
+    return {
+        "id": doctor.id,
+        "user_id": doctor.user_id,
+        "username": doctor.user.username,
+        "email": doctor.user.email,
+        "full_name": doctor.full_name,
+        "clinic_id": doctor.clinic_id,
+        "clinic_name": doctor.clinic.name,
+        "specialty": doctor.specialty,
+        "city": doctor.city,
+        "consultation_fee": fee_str,
+        "fee": fee_str,
+        "license_number": doctor.license_number,
+        "experience_years": doctor.experience_years,
+        "bio": doctor.bio,
+        "availability": _serialize_availability(doctor),
+        "is_active": doctor.is_active,
+        "created_at": doctor.created_at.isoformat(),
+        "updated_at": doctor.updated_at.isoformat(),
+    }
+
+
+def serialize_public_doctor(doctor: Doctor) -> dict[str, Any]:
+    fee_str = (
+        f"{doctor.consultation_fee:.2f}"
+        if doctor.consultation_fee is not None
+        else None
+    )
+    return {
+        "id": doctor.id,
+        "full_name": doctor.full_name,
+        "clinic_id": doctor.clinic_id,
+        "clinic_name": doctor.clinic.name,
+        "specialty": doctor.specialty,
+        "city": doctor.city,
+        "consultation_fee": fee_str,
+        "fee": fee_str,
+        "experience_years": doctor.experience_years,
+        "bio": doctor.bio,
+        "availability": _serialize_availability(doctor),
+        "is_active": doctor.is_active,
     }

@@ -1,6 +1,7 @@
 // Retara Database Schema (DBML)
 // Source of truth for implemented Sprint 1 tables: ROLE, USERS, CONSENT_RECORD, EMAIL_TOKEN,
-// CLINIC (`clinic`), PHARMACY (`pharmacy`), and DOCTOR (`doctor`).
+// CLINIC (`clinic`), PHARMACY (`pharmacy`), DOCTOR (`doctor`), AVAILABILITY_SLOT (`availability_slot`),
+// and AUDIT_LOG (`audit_log`).
 // Note: Django's PermissionsMixin also adds `is_superuser`, `groups` (accounts_user_groups),
 // and `user_permissions` (accounts_user_user_permissions), plus Django's built-in
 // `auth_group`, `auth_permission`, `django_content_type`, `django_admin_log`, and `django_session` tables.
@@ -27,6 +28,18 @@ Table USERS {
   last_login timestamptz [null, note: 'Django AbstractBaseUser built-in field (replaces last_login_at)']
   created_at timestamptz [not null]
   updated_at timestamptz [not null]
+}
+
+Table AVAILABILITY_SLOT [note: 'DB table: availability_slot'] {
+  id bigint [pk, increment]
+  doctor_id bigint [not null, ref: > DOCTOR.id, note: 'ON DELETE CASCADE']
+  slot_start timestamptz [not null]
+  slot_end timestamptz [not null, note: 'CHECK (slot_end > slot_start)']
+  created_at timestamptz [not null]
+
+  indexes {
+    (doctor_id, slot_start) [name: 'avail_doctor_start_idx']
+  }
 }
 
 Table CONSENT_RECORD {
@@ -93,4 +106,21 @@ Table DOCTOR [note: 'DB table: doctor'] {
   is_active boolean [not null, default: true]
   created_at timestamptz [not null]
   updated_at timestamptz [not null]
+}
+
+Table AUDIT_LOG [note: 'DB table: audit_log'] {
+  id bigint [pk, increment]
+  actor_user_id bigint [null, ref: > USERS.id, note: 'ON DELETE SET NULL']
+  action varchar(60) [not null]
+  entity_type varchar(60) [not null]
+  entity_id bigint [null]
+  ip_address inet [null]
+  changes jsonb [not null, default: '{}']
+  created_at timestamptz [not null]
+
+  indexes {
+    (entity_type, entity_id) [name: 'auditlog_entity_idx']
+    (actor_user_id, created_at) [name: 'auditlog_actor_created_idx']
+    (action, created_at) [name: 'auditlog_action_created_idx']
+  }
 }

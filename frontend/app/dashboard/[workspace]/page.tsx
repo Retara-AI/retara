@@ -23,6 +23,9 @@ export default async function WorkspacePage({
   if (workspace === "super-admin") {
     redirect("/super-admin");
   }
+  if (workspace === "doctor") {
+    redirect("/doctor");
+  }
   if (!WORKSPACE_SLUGS.has(workspace)) {
     notFound();
   }

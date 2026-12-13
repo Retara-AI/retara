@@ -477,3 +477,46 @@ class AuditLog(models.Model):
 
     def __str__(self) -> str:
         return f"{self.action} on {self.entity_type}#{self.entity_id}"
+
+
+class AvailabilitySlot(models.Model):
+    """Bookable availability window offered by a doctor (ERD: AVAILABILITY_SLOT)."""
+
+    doctor = models.ForeignKey(
+        Doctor,
+        on_delete=models.CASCADE,
+        related_name="availability_slots",
+    )
+    slot_start = models.DateTimeField()
+    slot_end = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "availability_slot"
+        ordering = ["slot_start", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(slot_end__gt=models.F("slot_start")),
+                name="availabilityslot_end_gt_start",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["doctor", "slot_start"],
+                name="avail_doctor_start_idx",
+            ),
+        ]
+
+    def clean(self) -> None:
+        super().clean()
+        if (
+            self.slot_start is not None
+            and self.slot_end is not None
+            and self.slot_end <= self.slot_start
+        ):
+            raise ValidationError(
+                {"slot_end": "Slot end time must be after slot start time."}
+            )
+
+    def __str__(self) -> str:
+        return f"Doctor #{self.doctor_id}: {self.slot_start} - {self.slot_end}"

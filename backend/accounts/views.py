@@ -17,6 +17,7 @@ from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework import status
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -28,8 +29,10 @@ from .exceptions import RetaraAPIError
 from .models import (
     PASSWORD_RESET_TOKEN_TTL,
     AuditLog,
+    AvailabilitySlot,
     Clinic,
     ConsentRecord,
+    Doctor,
     EmailToken,
     Pharmacy,
     RoleCode,
@@ -46,11 +49,14 @@ from .permissions import (
     IsSuperAdmin,
 )
 from .serializers import (
+    DoctorProfileUpdateSerializer,
     LoginSerializer,
     PasswordResetConfirmSerializer,
     PasswordResetRequestSerializer,
     RegisterSerializer,
     SuperAdminAccountCreateSerializer,
+    serialize_doctor_profile,
+    serialize_public_doctor,
     serialize_user,
 )
 
@@ -695,3 +701,132 @@ class SuperAdminAccountCreateView(APIView):
             },
             status=status.HTTP_201_CREATED,
         )
+
+
+def _resolve_doctor_profile(user: User) -> Doctor:
+    doctor = (
+        Doctor.objects.select_related("user", "clinic")
+        .prefetch_related("availability_slots")
+        .filter(user=user)
+        .first()
+    )
+    if doctor is not None:
+        return doctor
+
+    if user.created_by_id is not None:
+        clinic = Clinic.objects.filter(admin_user_id=user.created_by_id).first()
+        if clinic is not None:
+            doctor = Doctor.objects.create(
+                user=user,
+                clinic=clinic,
+                full_name=user.full_name,
+            )
+            return (
+                Doctor.objects.select_related("user", "clinic")
+                .prefetch_related("availability_slots")
+                .get(pk=doctor.pk)
+            )
+
+    raise RetaraAPIError(
+        "doctor_profile_not_found",
+        "No doctor profile is linked to this account yet. Contact your clinic administrator.",
+        status_code=status.HTTP_404_NOT_FOUND,
+    )
+
+
+class DoctorMeProfileView(APIView):
+    """Allows an authenticated doctor to view and update their own profile."""
+
+    permission_classes = [IsAuthenticated, IsDoctor]
+
+    def get(self, request: Request) -> Response:
+        doctor = _resolve_doctor_profile(request.user)
+        return Response(
+            {"doctor": serialize_doctor_profile(doctor)},
+            status=status.HTTP_200_OK,
+        )
+
+    def patch(self, request: Request) -> Response:
+        doctor = _resolve_doctor_profile(request.user)
+        serializer = DoctorProfileUpdateSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        availability_slots = data.pop("availability", None)
+
+        with transaction.atomic():
+            for field_name in (
+                "full_name",
+                "specialty",
+                "city",
+                "consultation_fee",
+                "license_number",
+                "experience_years",
+                "bio",
+            ):
+                if field_name in data:
+                    setattr(doctor, field_name, data[field_name])
+
+            doctor.save()
+
+            if availability_slots is not None:
+                doctor.availability_slots.all().delete()
+                if availability_slots:
+                    AvailabilitySlot.objects.bulk_create(
+                        [
+                            AvailabilitySlot(
+                                doctor=doctor,
+                                slot_start=slot["slot_start"],
+                                slot_end=slot["slot_end"],
+                            )
+                            for slot in availability_slots
+                        ]
+                    )
+
+        refreshed = (
+            Doctor.objects.select_related("user", "clinic")
+            .prefetch_related("availability_slots")
+            .get(pk=doctor.pk)
+        )
+        return Response(
+            {"doctor": serialize_doctor_profile(refreshed)},
+            status=status.HTTP_200_OK,
+        )
+
+    def put(self, request: Request) -> Response:
+        return self.patch(request)
+
+
+class DoctorListView(APIView):
+    """Authenticated active-only doctor directory with optional search filters."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request: Request) -> Response:
+        queryset = (
+            Doctor.objects.select_related("user", "clinic")
+            .prefetch_related("availability_slots")
+            .filter(is_active=True, user__is_active=True, clinic__is_active=True)
+            .order_by("id")
+        )
+
+        specialty = request.query_params.get("specialty", "").strip()
+        city = request.query_params.get("city", "").strip()
+        query = request.query_params.get("q", "").strip()
+
+        if specialty:
+            queryset = queryset.filter(specialty__icontains=specialty)
+        if city:
+            queryset = queryset.filter(city__icontains=city)
+        if query:
+            queryset = queryset.filter(
+                Q(full_name__icontains=query)
+                | Q(specialty__icontains=query)
+                | Q(city__icontains=query)
+                | Q(clinic__name__icontains=query)
+            )
+
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(queryset, request, view=self)
+        items = [serialize_public_doctor(doc) for doc in page]
+        return paginator.get_paginated_response(items)

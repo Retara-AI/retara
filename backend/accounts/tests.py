@@ -1824,3 +1824,46 @@ class DoctorProfileApiTests(APITestCase):
             [item["full_name"] for item in by_query.json()["results"]],
             ["Dr. Sara Malik"],
         )
+
+    @override_settings(DEBUG=True)
+    def test_seeded_dev_doctor_session_login_saves_and_reloads_availability_slots(
+        self,
+    ) -> None:
+        call_command("seed_dev_users", stdout=StringIO())
+
+        client = APIClient(enforce_csrf_checks=True)
+        csrf_resp = client.get(reverse("auth-csrf"))
+        self.assertEqual(csrf_resp.status_code, status.HTTP_204_NO_CONTENT)
+        csrf_token = client.cookies["csrftoken"].value
+
+        login_resp = client.post(
+            reverse("auth-login"),
+            {"identifier": "dev_doctor", "password": "dev-only-pass-123"},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf_token,
+        )
+        self.assertEqual(login_resp.status_code, status.HTTP_200_OK)
+
+        csrf_after_login = client.cookies["csrftoken"].value
+        patch_resp = client.patch(
+            self.me_profile_url,
+            {
+                "availability": [
+                    {
+                        "slot_start": "2026-12-21T09:00:00Z",
+                        "slot_end": "2026-12-21T09:30:00Z",
+                    }
+                ]
+            },
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf_after_login,
+        )
+        self.assertEqual(patch_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(patch_resp.json()["doctor"]["availability"]), 1)
+
+        db_slots = AvailabilitySlot.objects.filter(doctor__user__username="dev_doctor")
+        self.assertEqual(db_slots.count(), 1)
+
+        reload_resp = client.get(self.me_profile_url)
+        self.assertEqual(reload_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(reload_resp.json()["doctor"]["availability"]), 1)

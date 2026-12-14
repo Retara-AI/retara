@@ -4,7 +4,7 @@ from typing import Any
 from rest_framework import serializers
 
 from .exceptions import RetaraAPIError
-from .models import Doctor, RoleCode, User
+from .models import Clinic, Doctor, RoleCode, User
 
 MIN_PASSWORD_LENGTH = 12
 
@@ -344,4 +344,28 @@ def serialize_public_doctor(doctor: Doctor) -> dict[str, Any]:
         "bio": doctor.bio,
         "availability": _serialize_availability(doctor),
         "is_active": doctor.is_active,
+    }
+
+
+def serialize_public_clinic(clinic: Clinic) -> dict[str, Any]:
+    """Serialize ERD-backed public Clinic fields and active-doctor specialty summary."""
+    active_doctors = getattr(clinic, "active_doctors", None)
+    if active_doctors is None:
+        active_doctors = list(
+            clinic.doctors.filter(is_active=True, user__is_active=True).order_by("id")
+        )
+    specialties = sorted(
+        {doctor.specialty for doctor in active_doctors if doctor.specialty}
+    )
+    return {
+        "id": clinic.id,
+        "name": clinic.name,
+        "city": clinic.city,
+        "address": clinic.address,
+        "phone": clinic.phone,
+        "contact_email": clinic.contact_email,
+        "description": clinic.description,
+        "specialties": specialties,
+        "doctor_count": len(active_doctors),
+        "is_active": clinic.is_active,
     }

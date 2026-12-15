@@ -67,6 +67,10 @@ Manual browser verification:
 - Session expiration redirect verified by removing the session cookie.
 - Stale result count rendering corrected.
 - ESLint, TypeScript and production build passed after the fix.
+- Stale result count fix verified successfully.
+- Both result counts are hidden during API failures.
+- Retry restores the correct clinic results and result count.
+- Final ESLint and TypeScript checks passed.
 
 ## Decisions and assumptions
 
@@ -87,7 +91,7 @@ Manual browser verification:
 
 ## Open issues / next steps
 
-- Complete final browser verification of the stale result count fix.
+
 - Exclude duplicate root doctors.md and incidental frontend/AGENTS.md changes from the S1-21 commit.
 - Complete final Git review.
 - Commit and push S1-21 changes.

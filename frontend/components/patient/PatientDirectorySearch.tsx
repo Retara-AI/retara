@@ -358,7 +358,7 @@ export function PatientDirectorySearch() {
                 : "Active eye care clinics"}
             </h2>
             <p className={styles.resultsSub}>
-              {totalItems > 0 && !loading
+              {totalItems > 0 && !loading && !errorMessage
                 ? `Showing ${rangeStart}–${rangeEnd} of ${totalItems} active ${activeTab === "doctors" ? "specialists" : "clinics"
                 }`
                 : "Only active verified clinic and doctor accounts are displayed"}

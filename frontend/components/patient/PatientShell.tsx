@@ -121,6 +121,11 @@ export function PatientShell({
         return;
       }
 
+      if (me.user.must_change_password) {
+        router.replace("/change-password");
+        return;
+      }
+
       if (me.user.role !== "patient") {
         router.replace(roleToPath(me.user.role));
         return;

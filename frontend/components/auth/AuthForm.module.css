@@ -259,6 +259,50 @@
   line-height: 1.4;
 }
 
+.fieldErrorList {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  list-style: none;
+}
+
+.signOutNote {
+  font-size: 12px;
+  color: var(--ink-muted);
+  line-height: 1.45;
+  text-align: center;
+  margin-bottom: 14px;
+}
+
+.secondaryActionBtn {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-input);
+  background-color: var(--bg-page);
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: border-color 150ms ease, color 150ms ease, background-color 150ms ease;
+}
+
+.secondaryActionBtn:hover:not(:disabled) {
+  border-color: var(--border-input-hover);
+  color: var(--ink-primary);
+  background-color: var(--bg-subtle);
+}
+
+.secondaryActionBtn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .fieldHint {
   font-size: 12px;
   color: var(--ink-muted);

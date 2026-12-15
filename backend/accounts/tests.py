@@ -1145,11 +1145,23 @@ class SeedDevUsersCommandTests(APITestCase):
     def test_seed_dev_users_idempotent_in_debug(self) -> None:
         out = StringIO()
         call_command("seed_dev_users", stdout=out)
-        self.assertEqual(User.objects.count(), 5)
+        self.assertEqual(User.objects.count(), 8)
 
-        # Second run stays idempotent
+        # Simulate completed first-login password change on pending users
+        for username in ("clinic_pending", "doctor_pending", "pharmacy_pending"):
+            user = User.objects.get(username=username)
+            self.assertTrue(user.requires_password_change)
+            user.set_password("New-Custom-Pass-987")
+            user.must_change_password = False
+            user.save(update_fields=["password", "must_change_password"])
+
+        # Second run stays idempotent and resets pending users back to temp state
         call_command("seed_dev_users", stdout=StringIO())
-        self.assertEqual(User.objects.count(), 5)
+        self.assertEqual(User.objects.count(), 8)
+        for username in ("clinic_pending", "doctor_pending", "pharmacy_pending"):
+            user = User.objects.get(username=username)
+            self.assertTrue(user.must_change_password)
+            self.assertTrue(user.check_password("Temp-Pass-123"))
 
     @override_settings(DEBUG=False)
     def test_seed_dev_users_refuses_when_debug_false(self) -> None:
@@ -2664,3 +2676,360 @@ class ClinicDoctorListTests(APITestCase):
         p2_data = page2.json()
         self.assertEqual(len(p2_data["results"]), 2)
         self.assertEqual(p2_data["summary"]["total_doctors"], 12)
+
+
+class ForcedPasswordChangeTests(APITestCase):
+    def setUp(self) -> None:
+        cache.clear()
+        self.temp_password = "Temp-Pass-123"
+        self.new_password = "My-Secure-EyeCare-99"
+        self.csrf_url = reverse("auth-csrf")
+        self.login_url = reverse("auth-login")
+        self.logout_url = reverse("auth-logout")
+        self.me_url = reverse("auth-me")
+        self.change_url = reverse("auth-change-password")
+
+    def _create_user(
+        self,
+        username: str,
+        email: str,
+        role_code: str,
+        *,
+        must_change_password: bool = True,
+    ) -> User:
+        return User.objects.create_user(
+            username=username,
+            email=email,
+            password=self.temp_password,
+            full_name=username.replace("_", " ").title(),
+            role_code=role_code,
+            is_active=True,
+            is_email_verified=True,
+            must_change_password=must_change_password,
+        )
+
+    def _login_csrf(
+        self, identifier: str, password: str
+    ) -> tuple[APIClient, str, dict]:
+        client = APIClient(enforce_csrf_checks=True)
+        self.assertEqual(client.get(self.csrf_url).status_code, status.HTTP_204_NO_CONTENT)
+        csrf_token = client.cookies["csrftoken"].value
+        resp = client.post(
+            self.login_url,
+            {"identifier": identifier, "password": password},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf_token,
+        )
+        return client, client.cookies["csrftoken"].value, resp.json()
+
+    def test_eligible_roles_gated_until_password_changed(self) -> None:
+        gated_roles = (
+            (RoleCode.CLINIC_ADMIN, "gate_clinic", "gate.clinic@retara.local"),
+            (RoleCode.DOCTOR, "gate_doctor", "gate.doctor@retara.local"),
+            (RoleCode.PHARMACY_USER, "gate_pharmacy", "gate.pharmacy@retara.local"),
+        )
+        protected_gets = (
+            reverse("workspace-patient"),
+            reverse("workspace-doctor"),
+            reverse("workspace-clinic-admin"),
+            reverse("workspace-pharmacy"),
+            reverse("workspace-super-admin"),
+            reverse("doctor-list"),
+            reverse("clinic-list"),
+            reverse("clinic-doctor-create"),
+            reverse("doctor-me-profile"),
+        )
+
+        for role_code, username, email in gated_roles:
+            with self.subTest(role=role_code):
+                self._create_user(username, email, role_code, must_change_password=True)
+                client, csrf_token, login_data = self._login_csrf(
+                    username, self.temp_password
+                )
+                self.assertTrue(login_data["user"]["must_change_password"])
+
+                # Allowed: /api/auth/csrf/, /api/auth/me/
+                self.assertEqual(
+                    client.get(self.csrf_url).status_code, status.HTTP_204_NO_CONTENT
+                )
+                me_resp = client.get(self.me_url)
+                self.assertEqual(me_resp.status_code, status.HTTP_200_OK)
+                self.assertTrue(me_resp.json()["user"]["must_change_password"])
+
+                # Blocked: every protected GET & POST endpoint returns 403 password_change_required
+                for url in protected_gets:
+                    resp = client.get(url)
+                    self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN, msg=url)
+                    self.assertEqual(resp.json()["code"], "password_change_required")
+
+                admin_post = client.post(
+                    reverse("admin-account-create"),
+                    {},
+                    format="json",
+                    HTTP_X_CSRFTOKEN=csrf_token,
+                )
+                self.assertEqual(admin_post.status_code, status.HTTP_403_FORBIDDEN)
+                self.assertEqual(admin_post.json()["code"], "password_change_required")
+
+                # Allowed: logout works even while pending
+                logout_resp = client.post(
+                    self.logout_url, HTTP_X_CSRFTOKEN=csrf_token
+                )
+                self.assertEqual(logout_resp.status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_successful_password_change_clears_flag_rotates_session_and_audits(
+        self,
+    ) -> None:
+        user = self._create_user(
+            "pending_doc",
+            "pending.doc@retara.local",
+            RoleCode.DOCTOR,
+            must_change_password=True,
+        )
+        client, csrf_token, _ = self._login_csrf("pending_doc", self.temp_password)
+        old_session_key = client.cookies["sessionid"].value
+
+        # Gate query count: 1) django_session SELECT, 2) User+Role JOIN SELECT,
+        # 3-5) django_session UPDATE + SAVEPOINT/RELEASE -> zero extra queries for gate
+        with self.assertNumQueries(5):
+            gated_resp = client.get(reverse("doctor-list"))
+        self.assertEqual(gated_resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(gated_resp.json()["code"], "password_change_required")
+
+        change_resp = client.post(
+            self.change_url,
+            {
+                "current_password": self.temp_password,
+                "new_password": self.new_password,
+            },
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf_token,
+        )
+        self.assertEqual(change_resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(change_resp.json()["user"]["must_change_password"])
+
+        new_session_key = client.cookies["sessionid"].value
+        self.assertNotEqual(new_session_key, old_session_key)
+        self.assertFalse(Session.objects.filter(session_key=old_session_key).exists())
+
+        # Current session stays valid and can now access protected endpoints
+        self.assertEqual(client.get(self.me_url).status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            client.get(reverse("workspace-doctor")).status_code, status.HTTP_200_OK
+        )
+
+        user.refresh_from_db()
+        self.assertFalse(user.must_change_password)
+        self.assertFalse(user.requires_password_change)
+
+        # AuditLog recorded without any password
+        audit = AuditLog.objects.filter(
+            actor_user=user, action=AuditLog.Action.PASSWORD_CHANGED
+        ).first()
+        self.assertIsNotNone(audit)
+        assert audit is not None
+        self.assertEqual(audit.entity_type, "user")
+        self.assertEqual(audit.entity_id, user.id)
+        self.assertEqual(audit.changes, {"reason": "first_login"})
+        serialized_changes = str(audit.changes)
+        self.assertNotIn(self.temp_password, serialized_changes)
+        self.assertNotIn(self.new_password, serialized_changes)
+
+        # Old password fails; new password succeeds with must_change_password=False
+        _, _, old_pw_data = self._login_csrf("pending_doc", self.temp_password)
+        self.assertEqual(old_pw_data["code"], "invalid_credentials")
+
+        _, _, new_pw_data = self._login_csrf("pending_doc", self.new_password)
+        self.assertFalse(new_pw_data["user"]["must_change_password"])
+
+        # Second change attempt is rejected (first time only)
+        second_csrf = client.cookies["csrftoken"].value
+        second_change = client.post(
+            self.change_url,
+            {
+                "current_password": self.new_password,
+                "new_password": "Another-Secure-Password-12",
+            },
+            format="json",
+            HTTP_X_CSRFTOKEN=second_csrf,
+        )
+        self.assertEqual(second_change.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(second_change.json()["code"], "password_change_not_required")
+
+    def test_wrong_current_password_keeps_flag_and_returns_400(self) -> None:
+        user = self._create_user(
+            "wrong_curr_clinic",
+            "wrong.curr@retara.local",
+            RoleCode.CLINIC_ADMIN,
+            must_change_password=True,
+        )
+        client, csrf_token, _ = self._login_csrf(
+            "wrong_curr_clinic", self.temp_password
+        )
+        resp = client.post(
+            self.change_url,
+            {
+                "current_password": "Not-The-Temp-Password",
+                "new_password": self.new_password,
+            },
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf_token,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        data = resp.json()
+        self.assertEqual(data["code"], "validation_error")
+        self.assertIn("current_password", data["errors"])
+        user.refresh_from_db()
+        self.assertTrue(user.must_change_password)
+
+    def test_weak_and_invalid_new_passwords_return_400_with_errors_list(self) -> None:
+        user = self._create_user(
+            "ahmed_clinic",
+            "ahmed.clinic@retara.local",
+            RoleCode.CLINIC_ADMIN,
+            must_change_password=True,
+        )
+        client, csrf_token, _ = self._login_csrf("ahmed_clinic", self.temp_password)
+
+        from django.conf import settings as django_settings
+
+        bad_candidates = (
+            ("short", "Abc!" + "x" * (django_settings.PASSWORD_MIN_LENGTH - 5)),
+            ("numeric_only", "1" * django_settings.PASSWORD_MIN_LENGTH),
+            ("common", "password1234"),
+            ("too_similar", "ahmed_clinic99"),
+            ("same_as_temp", self.temp_password),
+        )
+        for label, bad_pw in bad_candidates:
+            with self.subTest(case=label):
+                resp = client.post(
+                    self.change_url,
+                    {
+                        "current_password": self.temp_password,
+                        "new_password": bad_pw,
+                    },
+                    format="json",
+                    HTTP_X_CSRFTOKEN=csrf_token,
+                )
+                self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+                body = resp.json()
+                self.assertEqual(body["code"], "validation_error")
+                self.assertIsInstance(body["errors"]["new_password"], list)
+                self.assertGreater(len(body["errors"]["new_password"]), 0)
+
+        user.refresh_from_db()
+        self.assertTrue(user.must_change_password)
+
+    def test_patient_and_super_admin_never_gated_and_endpoint_returns_403(self) -> None:
+        for role_code, uname, email in (
+            (RoleCode.PATIENT, "patient_flag", "patient.flag@retara.local"),
+            (RoleCode.SUPER_ADMIN, "admin_flag", "admin.flag@retara.local"),
+        ):
+            with self.subTest(role=role_code):
+                self._create_user(uname, email, role_code, must_change_password=True)
+                client, csrf_token, login_data = self._login_csrf(
+                    uname, self.temp_password
+                )
+                self.assertFalse(login_data["user"]["must_change_password"])
+                self.assertFalse(client.get(self.me_url).json()["user"]["must_change_password"])
+                self.assertEqual(
+                    client.get(reverse("doctor-list")).status_code,
+                    status.HTTP_200_OK,
+                )
+
+                resp = client.post(
+                    self.change_url,
+                    {
+                        "current_password": self.temp_password,
+                        "new_password": self.new_password,
+                    },
+                    format="json",
+                    HTTP_X_CSRFTOKEN=csrf_token,
+                )
+                self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+                self.assertEqual(resp.json()["code"], "password_change_not_required")
+
+    def test_unauthenticated_returns_401_and_csrf_is_enforced(self) -> None:
+        anon = APIClient(enforce_csrf_checks=True)
+        self.assertEqual(anon.get(self.csrf_url).status_code, status.HTTP_204_NO_CONTENT)
+        token = anon.cookies["csrftoken"].value
+        unauth_resp = anon.post(
+            self.change_url,
+            {
+                "current_password": self.temp_password,
+                "new_password": self.new_password,
+            },
+            format="json",
+            HTTP_X_CSRFTOKEN=token,
+        )
+        self.assertEqual(unauth_resp.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(unauth_resp.json()["code"], "not_authenticated")
+
+        self._create_user(
+            "csrf_pharm",
+            "csrf.pharm@retara.local",
+            RoleCode.PHARMACY_USER,
+            must_change_password=True,
+        )
+        authed_client, _, _ = self._login_csrf("csrf_pharm", self.temp_password)
+        no_csrf_resp = authed_client.post(
+            self.change_url,
+            {
+                "current_password": self.temp_password,
+                "new_password": self.new_password,
+            },
+            format="json",
+        )
+        self.assertEqual(no_csrf_resp.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_change_password_throttle_returns_429(self) -> None:
+        self._create_user(
+            "throttle_pharm",
+            "throttle.pharm@retara.local",
+            RoleCode.PHARMACY_USER,
+            must_change_password=True,
+        )
+        client, csrf_token, _ = self._login_csrf("throttle_pharm", self.temp_password)
+        throttled = None
+        for idx in range(12):
+            resp = client.post(
+                self.change_url,
+                {
+                    "current_password": f"wrong-{idx}",
+                    "new_password": self.new_password,
+                },
+                format="json",
+                HTTP_X_CSRFTOKEN=csrf_token,
+            )
+            if resp.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+                throttled = resp
+                break
+
+        self.assertIsNotNone(throttled)
+        assert throttled is not None
+        self.assertEqual(throttled.json()["code"], "too_many_requests")
+
+    def test_password_policy_endpoint_returns_settings_min_length(self) -> None:
+        from django.conf import settings as django_settings
+
+        policy_url = reverse("auth-password-policy")
+        anon_resp = self.client.get(policy_url)
+        self.assertEqual(anon_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            anon_resp.json(),
+            {"min_length": django_settings.PASSWORD_MIN_LENGTH},
+        )
+
+        self._create_user(
+            "policy_doc",
+            "policy.doc@retara.local",
+            RoleCode.DOCTOR,
+            must_change_password=True,
+        )
+        client, _, _ = self._login_csrf("policy_doc", self.temp_password)
+        pending_resp = client.get(policy_url)
+        self.assertEqual(pending_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            pending_resp.json(),
+            {"min_length": django_settings.PASSWORD_MIN_LENGTH},
+        )

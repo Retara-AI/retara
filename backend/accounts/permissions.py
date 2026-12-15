@@ -3,10 +3,19 @@ from __future__ import annotations
 from functools import wraps
 from typing import Any, Callable
 
-from rest_framework.exceptions import NotAuthenticated, PermissionDenied
+from rest_framework import status
+from rest_framework.exceptions import APIException, NotAuthenticated, PermissionDenied
 from rest_framework.permissions import BasePermission
 
 from .models import RoleCode, User
+
+
+class PasswordChangeRequired(APIException):
+    status_code = status.HTTP_403_FORBIDDEN
+    default_detail = {
+        "code": "password_change_required",
+        "message": "You must choose a new password before continuing.",
+    }
 
 ROLE_LABELS: dict[str, str] = {
     RoleCode.SUPER_ADMIN: "Super Admin",
@@ -223,6 +232,22 @@ def user_role_code(user: User | None) -> str | None:
 
 def role_label(role_code: str | None) -> str | None:
     return ROLE_LABELS.get(role_code) if role_code else None
+
+
+class PasswordChangeCompleted(BasePermission):
+    """Deny access when a first-login password change is still pending."""
+
+    def has_permission(self, request: Any, view: Any) -> bool:
+        if getattr(view, "allow_pending_password_change", False):
+            return True
+        user = getattr(request, "user", None)
+        if (
+            user is not None
+            and getattr(user, "is_authenticated", False)
+            and getattr(user, "requires_password_change", False)
+        ):
+            raise PasswordChangeRequired()
+        return True
 
 
 class RolePermission(BasePermission):

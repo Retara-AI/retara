@@ -18,7 +18,11 @@ export function DashboardRedirect() {
       if (!active) return;
 
       if (result.ok) {
-        router.replace(roleToPath(result.user.role));
+        router.replace(
+          result.user.must_change_password
+            ? "/change-password"
+            : roleToPath(result.user.role)
+        );
         return;
       }
 
@@ -42,7 +46,11 @@ export function DashboardRedirect() {
     setError(null);
     void getMe({ redirectOn401: true }).then((result) => {
       if (result.ok) {
-        router.replace(roleToPath(result.user.role));
+        router.replace(
+          result.user.must_change_password
+            ? "/change-password"
+            : roleToPath(result.user.role)
+        );
         return;
       }
       if (result.unauthenticated) {

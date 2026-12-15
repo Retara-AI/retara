@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import math
+import re
 import secrets
 import string
+from collections.abc import Mapping
 from datetime import timedelta
 from typing import Any, Callable
 
@@ -17,6 +19,7 @@ from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework import status
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
@@ -49,6 +52,7 @@ from .permissions import (
     IsSuperAdmin,
 )
 from .serializers import (
+    ClinicDoctorCreateSerializer,
     DoctorProfileUpdateSerializer,
     LoginSerializer,
     PasswordResetConfirmSerializer,
@@ -699,6 +703,161 @@ class SuperAdminAccountCreateView(APIView):
                     "name": organization.name,
                     "is_active": organization.is_active,
                 },
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+def _parse_clinic_id(supplied: Any) -> int:
+    """Strictly parse an integer clinic ID without boolean or float truncation."""
+    if isinstance(supplied, bool):
+        raise PermissionDenied()
+    if isinstance(supplied, int):
+        return supplied
+    if isinstance(supplied, str):
+        stripped = supplied.strip()
+        if re.fullmatch(r"-?\d+", stripped):
+            return int(stripped)
+    raise PermissionDenied()
+
+
+def _reject_mismatched_clinic_override(request_data: Any, own_clinic_id: int) -> None:
+    """Reject attempts to target another clinic via client-supplied clinic fields."""
+    if not isinstance(request_data, Mapping):
+        return
+    for key in ("clinic_id", "clinic"):
+        if key not in request_data:
+            continue
+        supplied = request_data.get(key)
+        if supplied is None or supplied == "":
+            continue
+        if _parse_clinic_id(supplied) != own_clinic_id:
+            raise PermissionDenied()
+
+
+class ClinicDoctorCreateView(APIView):
+    """Allows a Clinic Administrator to create doctor accounts in their own clinic."""
+
+    permission_classes = [IsAuthenticated, IsClinicAdmin]
+
+    def post(self, request: Request) -> Response:
+        clinic = Clinic.objects.filter(admin_user=request.user).first()
+        if clinic is None:
+            raise RetaraAPIError(
+                "clinic_not_found",
+                "No clinic is linked to this administrator account.",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        if not clinic.is_active:
+            raise PermissionDenied()
+
+        _reject_mismatched_clinic_override(request.data, clinic.id)
+
+        serializer = ClinicDoctorCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        initial_password = _generate_initial_password()
+        login_url = f"{settings.FRONTEND_URL.rstrip('/')}/login"
+
+        try:
+            with transaction.atomic():
+                user = User.objects.create_user(
+                    username=data["username"],
+                    email=data["email"],
+                    password=initial_password,
+                    full_name=data["full_name"],
+                    role_code=RoleCode.DOCTOR,
+                    created_by=request.user,
+                    is_active=True,
+                    is_email_verified=True,
+                    must_change_password=True,
+                )
+                doctor_fields: dict[str, Any] = {
+                    "user": user,
+                    "clinic": clinic,
+                    "full_name": user.full_name,
+                    "is_active": True,
+                }
+                for field_name in (
+                    "specialty",
+                    "city",
+                    "consultation_fee",
+                    "license_number",
+                    "experience_years",
+                    "bio",
+                ):
+                    if field_name in data:
+                        doctor_fields[field_name] = data[field_name]
+                doctor = Doctor.objects.create(**doctor_fields)
+
+                AuditLog.objects.create(
+                    actor_user=request.user,
+                    action=AuditLog.Action.ACCOUNT_CREATED,
+                    entity_type="user",
+                    entity_id=user.id,
+                    ip_address=_client_ip(request),
+                    changes={
+                        "username": user.username,
+                        "email": user.email,
+                        "role": RoleCode.DOCTOR,
+                        "organization_type": "clinic",
+                        "organization_id": clinic.id,
+                        "organization_name": clinic.name,
+                        "doctor_id": doctor.id,
+                        "must_change_password": user.must_change_password,
+                    },
+                )
+
+                greeting = user.full_name or user.username
+                clinic_label = clinic.name or "your clinic"
+                try:
+                    send_mail(
+                        "Your Retara doctor account credentials",
+                        (
+                            f"Hi {greeting},\n\n"
+                            f"A Doctor account has been created for you at {clinic_label} on Retara.\n\n"
+                            f"Sign in at: {login_url}\n"
+                            f"Username: {user.username}\n"
+                            f"Email: {user.email}\n"
+                            f"Temporary password: {initial_password}\n\n"
+                            "For your security, you will be required to change this "
+                            "password when you sign in for the first time."
+                        ),
+                        settings.DEFAULT_FROM_EMAIL,
+                        [user.email],
+                        fail_silently=False,
+                    )
+                except Exception as exc:
+                    raise _EmailDeliveryError() from exc
+        except IntegrityError as exc:
+            if User.objects.filter(email__iexact=data["email"]).exists():
+                raise RetaraAPIError(
+                    "email_taken",
+                    "An account with this email already exists.",
+                ) from exc
+            raise RetaraAPIError(
+                "username_taken",
+                "An account with this username already exists.",
+            ) from exc
+        except _EmailDeliveryError as exc:
+            raise RetaraAPIError(
+                "email_delivery_failed",
+                "Could not deliver initial credentials email. No account was created.",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            ) from exc
+
+        created_doctor = (
+            Doctor.objects.select_related("user", "clinic")
+            .prefetch_related("availability_slots")
+            .get(pk=doctor.pk)
+        )
+        return Response(
+            {
+                "code": "account_created",
+                "message": "Doctor account created and initial credentials emailed.",
+                "user": serialize_user(user),
+                "doctor": serialize_doctor_profile(created_doctor),
             },
             status=status.HTTP_201_CREATED,
         )

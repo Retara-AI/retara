@@ -1,4 +1,20 @@
-export const APP_URL = "https://app.retara.com";
+function resolveAppUrl(): string {
+  const raw = process.env.NEXT_PUBLIC_APP_URL?.trim();
+  if (raw) {
+    return raw.replace(/\/+$/, "");
+  }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "NEXT_PUBLIC_APP_URL is required in production builds. Set it in landing/.env.local or your deployment environment."
+    );
+  }
+  return "http://localhost:3000";
+}
+
+export const APP_URL = resolveAppUrl();
+export const LOGIN_URL = `${APP_URL}/login`;
+export const SIGNUP_URL = `${APP_URL}/signup`;
+export const HAS_SIGNUP = true;
 export const GITHUB_URL = "https://github.com/retara-project";
 export const FIGMA_URL = "";
 export const CONTACT_EMAIL = "contact@retara.com";

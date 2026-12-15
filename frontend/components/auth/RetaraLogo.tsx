@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import Link from "next/link";
 
 interface RetaraLogoProps {
@@ -6,22 +7,21 @@ interface RetaraLogoProps {
 }
 
 export function RetaraLogo({ variant = "auth", href = "/login" }: RetaraLogoProps) {
-  return (
-    <Link
-      href={href}
-      aria-label="Retara home"
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        gap: "10px",
-        color: variant === "workspace" ? "var(--ink-primary)" : "var(--accent-primary)",
-        fontWeight: 700,
-        fontSize: "20px",
-        letterSpacing: "-0.02em",
-        lineHeight: 1,
-        minHeight: "44px",
-      }}
-    >
+  const isExternal = href.startsWith("http://") || href.startsWith("https://");
+  const logoStyle: CSSProperties = {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "10px",
+    color: variant === "workspace" ? "var(--ink-primary)" : "var(--accent-primary)",
+    fontWeight: 700,
+    fontSize: "20px",
+    letterSpacing: "-0.02em",
+    lineHeight: 1,
+    minHeight: "44px",
+  };
+
+  const inner = (
+    <>
       {variant === "workspace" ? (
         <svg
           width="28"
@@ -60,6 +60,20 @@ export function RetaraLogo({ variant = "auth", href = "/login" }: RetaraLogoProp
         </svg>
       )}
       <span>retara</span>
+    </>
+  );
+
+  if (isExternal) {
+    return (
+      <a href={href} aria-label="Retara home" style={logoStyle}>
+        {inner}
+      </a>
+    );
+  }
+
+  return (
+    <Link href={href} aria-label="Retara home" style={logoStyle}>
+      {inner}
     </Link>
   );
 }

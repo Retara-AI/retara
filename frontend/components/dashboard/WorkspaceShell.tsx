@@ -214,6 +214,22 @@ export function WorkspaceShell({ slug }: WorkspaceShellProps) {
                 <ul className={styles.navList}>
                   {workspace.navigation.map((item) => {
                     const isActive = item.key === activeKey;
+                    const isPatientDoctors =
+                      slug === "patient" && item.key === "doctors";
+
+                    if (isPatientDoctors) {
+                      return (
+                        <li key={item.key}>
+                          <Link
+                            href="/dashboard/patient/doctors"
+                            className={styles.navItem}
+                          >
+                            <span>{item.label}</span>
+                          </Link>
+                        </li>
+                      );
+                    }
+
                     const isPlanned = item.key !== "dashboard";
                     return (
                       <li key={item.key}>
@@ -290,18 +306,36 @@ export function WorkspaceShell({ slug }: WorkspaceShellProps) {
                   <ul className={styles.checkList}>
                     {workspace.navigation
                       .filter((item) => item.key !== "dashboard")
-                      .map((item) => (
-                        <li key={item.key} className={styles.checkItem}>
-                          <span className={styles.checkDot} aria-hidden="true" />
-                          {item.label}
-                          <span
-                            className={styles.soonChip}
-                            aria-label="Planned for Sprint 2"
-                          >
-                            Soon
-                          </span>
-                        </li>
-                      ))}
+                      .map((item) => {
+                        const isPatientDoctors =
+                          slug === "patient" && item.key === "doctors";
+                        return (
+                          <li key={item.key} className={styles.checkItem}>
+                            <span className={styles.checkDot} aria-hidden="true" />
+                            {isPatientDoctors ? (
+                              <Link
+                                href="/dashboard/patient/doctors"
+                                style={{
+                                  color: "var(--accent-primary)",
+                                  fontWeight: 600,
+                                }}
+                              >
+                                {item.label} &rarr;
+                              </Link>
+                            ) : (
+                              <>
+                                {item.label}
+                                <span
+                                  className={styles.soonChip}
+                                  aria-label="Planned for Sprint 2"
+                                >
+                                  Soon
+                                </span>
+                              </>
+                            )}
+                          </li>
+                        );
+                      })}
                   </ul>
                   <p className={styles.plannedNote}>
                     Every item above is planned for Sprint 2. None of them

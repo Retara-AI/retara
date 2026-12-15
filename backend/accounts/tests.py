@@ -1867,3 +1867,188 @@ class DoctorProfileApiTests(APITestCase):
         reload_resp = client.get(self.me_profile_url)
         self.assertEqual(reload_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(len(reload_resp.json()["doctor"]["availability"]), 1)
+
+
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class SeedClinicsDoctorsCommandTests(APITestCase):
+    @override_settings(DEBUG=True)
+    def test_seed_clinics_doctors_creates_valid_relationships_and_roles(self) -> None:
+        from accounts.management.commands.seed_clinics_doctors import (
+            SEED_CLINICS,
+            SEED_DOCTORS,
+        )
+
+        out = StringIO()
+        call_command("seed_clinics_doctors", stdout=out)
+
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertEqual(Clinic.objects.count(), len(SEED_CLINICS))
+        self.assertEqual(Doctor.objects.count(), len(SEED_DOCTORS))
+        self.assertEqual(
+            User.objects.filter(role__code=RoleCode.CLINIC_ADMIN).count(),
+            len(SEED_CLINICS),
+        )
+        self.assertEqual(
+            User.objects.filter(role__code=RoleCode.DOCTOR).count(),
+            len(SEED_DOCTORS),
+        )
+
+        for clinic in Clinic.objects.select_related("admin_user__role").all():
+            self.assertEqual(clinic.admin_user.role.code, RoleCode.CLINIC_ADMIN)
+            self.assertTrue(clinic.admin_user.is_email_verified)
+            self.assertTrue(clinic.admin_user.email.endswith("@retara.local"))
+            self.assertFalse(clinic.admin_user.has_usable_password())
+            self.assertTrue(clinic.name)
+            self.assertTrue(clinic.city)
+
+        for doctor in Doctor.objects.select_related("user__role", "clinic").all():
+            self.assertEqual(doctor.user.role.code, RoleCode.DOCTOR)
+            self.assertEqual(doctor.user.created_by_id, doctor.clinic.admin_user_id)
+            self.assertTrue(doctor.user.is_email_verified)
+            self.assertTrue(doctor.user.email.endswith("@retara.local"))
+            self.assertFalse(doctor.user.has_usable_password())
+            self.assertEqual(doctor.full_name, doctor.user.full_name)
+            self.assertTrue(doctor.specialty)
+            self.assertTrue(doctor.city)
+            self.assertTrue(doctor.license_number)
+            self.assertIsNotNone(doctor.consultation_fee)
+            self.assertGreaterEqual(doctor.consultation_fee, Decimal("0.00"))
+            self.assertIsNotNone(doctor.experience_years)
+
+    @override_settings(DEBUG=True)
+    def test_seed_clinics_doctors_diversity_active_inactive_and_pagination(self) -> None:
+        call_command("seed_clinics_doctors", stdout=StringIO())
+
+        self.assertEqual(Clinic.objects.filter(is_active=True).count(), 6)
+        self.assertEqual(Clinic.objects.filter(is_active=False).count(), 1)
+        self.assertEqual(Doctor.objects.filter(is_active=True).count(), 18)
+        self.assertEqual(Doctor.objects.filter(is_active=False).count(), 2)
+
+        searchable = Doctor.objects.filter(
+            is_active=True,
+            user__is_active=True,
+            clinic__is_active=True,
+        )
+        self.assertEqual(searchable.count(), 16)
+
+        cities = set(searchable.values_list("city", flat=True))
+        specialties = set(searchable.values_list("specialty", flat=True))
+        self.assertGreaterEqual(len(cities), 6)
+        self.assertGreaterEqual(len(specialties), 8)
+
+        patient = User.objects.create_user(
+            username="disc_seed_patient",
+            email="disc.seed.patient@retara.local",
+            password="Str0ng-Passw0rd!",
+            role_code=RoleCode.PATIENT,
+            is_email_verified=True,
+        )
+        self.client.force_authenticate(user=patient)
+
+        list_url = reverse("doctor-list")
+        page1 = self.client.get(list_url)
+        self.assertEqual(page1.status_code, status.HTTP_200_OK)
+        self.assertEqual(page1.json()["count"], 16)
+        self.assertEqual(len(page1.json()["results"]), 10)
+        self.assertIsNotNone(page1.json()["next"])
+
+        page2 = self.client.get(f"{list_url}?page=2")
+        self.assertEqual(page2.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(page2.json()["results"]), 6)
+        self.assertIsNone(page2.json()["next"])
+
+        all_returned_names = {
+            item["full_name"]
+            for item in page1.json()["results"] + page2.json()["results"]
+        }
+        self.assertNotIn("Dr. Tariq Masood", all_returned_names)
+        self.assertNotIn("Dr. Samina Yousuf", all_returned_names)
+        self.assertNotIn("Dr. Adeel Khalid", all_returned_names)
+        self.assertNotIn("Dr. Faisal Hameed", all_returned_names)
+
+        lahore_resp = self.client.get(f"{list_url}?city=Lahore")
+        self.assertEqual(lahore_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(lahore_resp.json()["count"], 4)
+
+        glaucoma_resp = self.client.get(f"{list_url}?specialty=Glaucoma")
+        self.assertEqual(glaucoma_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(glaucoma_resp.json()["count"], 3)
+
+        name_resp = self.client.get(f"{list_url}?q=Ayesha")
+        self.assertEqual(name_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [item["full_name"] for item in name_resp.json()["results"]],
+            ["Dr. Ayesha Raza"],
+        )
+
+    @override_settings(DEBUG=True)
+    def test_seed_clinics_doctors_is_idempotent(self) -> None:
+        call_command("seed_clinics_doctors", stdout=StringIO())
+        first_user_ids = list(User.objects.order_by("id").values_list("id", flat=True))
+        first_clinic_ids = list(
+            Clinic.objects.order_by("id").values_list("id", flat=True)
+        )
+        first_doctor_ids = list(
+            Doctor.objects.order_by("id").values_list("id", flat=True)
+        )
+
+        second_out = StringIO()
+        call_command("seed_clinics_doctors", stdout=second_out)
+        call_command("seed_clinics_doctors", stdout=StringIO())
+
+        self.assertEqual(
+            list(User.objects.order_by("id").values_list("id", flat=True)),
+            first_user_ids,
+        )
+        self.assertEqual(
+            list(Clinic.objects.order_by("id").values_list("id", flat=True)),
+            first_clinic_ids,
+        )
+        self.assertEqual(
+            list(Doctor.objects.order_by("id").values_list("id", flat=True)),
+            first_doctor_ids,
+        )
+        self.assertIn("clinics created=0, existing=7", second_out.getvalue())
+        self.assertIn("doctors created=0, existing=20", second_out.getvalue())
+
+    @override_settings(DEBUG=False)
+    def test_seed_clinics_doctors_refuses_when_debug_false(self) -> None:
+        with self.assertRaises(CommandError):
+            call_command("seed_clinics_doctors")
+        self.assertEqual(Clinic.objects.count(), 0)
+        self.assertEqual(Doctor.objects.count(), 0)
+
+    @override_settings(DEBUG=True)
+    def test_seed_clinics_doctors_preserves_unrelated_and_existing_records(self) -> None:
+        call_command("seed_dev_users", stdout=StringIO())
+        dev_clinic = Clinic.objects.get(admin_user__username="dev_clinic")
+        dev_doctor = Doctor.objects.get(user__username="dev_doctor")
+
+        call_command("seed_clinics_doctors", stdout=StringIO())
+
+        self.assertEqual(Clinic.objects.count(), 8)
+        self.assertEqual(Doctor.objects.count(), 21)
+        # Modify a seeded clinic and verify repeated execution does not overwrite it.
+        seeded_clinic = Clinic.objects.get(
+            admin_user__username="seed_clinic_lahore_vision"
+        )
+        seeded_clinic.description = "Custom local test description"
+        seeded_clinic.save(update_fields=["description"])
+
+        inactive_clinic_doctor = Doctor.objects.select_related("clinic", "user").get(
+            user__username="seed_doc_faisal_hameed_closed_clinic"
+        )
+        self.assertTrue(inactive_clinic_doctor.is_active)
+        self.assertTrue(inactive_clinic_doctor.user.is_active)
+        self.assertFalse(inactive_clinic_doctor.clinic.is_active)
+
+        call_command("seed_clinics_doctors", stdout=StringIO())
+
+        dev_clinic.refresh_from_db()
+        dev_doctor.refresh_from_db()
+        seeded_clinic.refresh_from_db()
+        self.assertEqual(dev_clinic.name, "Retara Dev Eye Clinic")
+        self.assertEqual(dev_doctor.full_name, "Dr. Dev Doctor")
+        self.assertEqual(seeded_clinic.description, "Custom local test description")
+        self.assertEqual(Clinic.objects.count(), 8)
+        self.assertEqual(Doctor.objects.count(), 21)

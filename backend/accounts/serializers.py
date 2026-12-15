@@ -198,26 +198,15 @@ def serialize_user(user: User) -> dict[str, Any]:
     }
 
 
-class AvailabilitySlotInputSerializer(serializers.Serializer):
-    slot_start = serializers.DateTimeField()
-    slot_end = serializers.DateTimeField()
-
-    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        if attrs["slot_end"] <= attrs["slot_start"]:
-            raise RetaraAPIError(
-                "invalid_availability",
-                "Each availability slot must end after it starts.",
-            )
-        return attrs
+def _normalize_fee_field(attrs: dict[str, Any]) -> dict[str, Any]:
+    if "fee" in attrs and "consultation_fee" not in attrs:
+        attrs["consultation_fee"] = attrs.pop("fee")
+    elif "fee" in attrs and "consultation_fee" in attrs:
+        attrs.pop("fee")
+    return attrs
 
 
-class DoctorProfileUpdateSerializer(serializers.Serializer):
-    full_name = serializers.CharField(
-        max_length=150,
-        required=False,
-        allow_blank=True,
-        trim_whitespace=True,
-    )
+class _DoctorOptionalProfileSerializer(serializers.Serializer):
     specialty = serializers.CharField(
         max_length=100,
         required=False,
@@ -261,6 +250,78 @@ class DoctorProfileUpdateSerializer(serializers.Serializer):
         allow_blank=True,
         trim_whitespace=True,
     )
+
+
+class ClinicDoctorCreateSerializer(_DoctorOptionalProfileSerializer):
+    """Validates Clinic Administrator requests to provision a clinic doctor account."""
+
+    email = serializers.EmailField(
+        max_length=254,
+        trim_whitespace=True,
+    )
+    username = serializers.CharField(
+        max_length=150,
+        trim_whitespace=True,
+        allow_blank=False,
+        validators=[User.username_validator],
+    )
+    full_name = serializers.CharField(
+        max_length=150,
+        trim_whitespace=True,
+        allow_blank=False,
+    )
+
+    def validate_email(self, value: str) -> str:
+        return value.strip().lower()
+
+    def validate_username(self, value: str) -> str:
+        username = value.strip()
+        if not username:
+            raise RetaraAPIError("validation_error", "Username is required.")
+        return username
+
+    def validate_full_name(self, value: str) -> str:
+        full_name = value.strip()
+        if not full_name:
+            raise RetaraAPIError("validation_error", "Full name is required.")
+        return full_name
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if User.objects.filter(email__iexact=attrs["email"]).exists():
+            raise RetaraAPIError(
+                "email_taken",
+                "An account with this email already exists.",
+            )
+
+        if User.objects.filter(username=attrs["username"]).exists():
+            raise RetaraAPIError(
+                "username_taken",
+                "An account with this username already exists.",
+            )
+
+        return _normalize_fee_field(attrs)
+
+
+class AvailabilitySlotInputSerializer(serializers.Serializer):
+    slot_start = serializers.DateTimeField()
+    slot_end = serializers.DateTimeField()
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if attrs["slot_end"] <= attrs["slot_start"]:
+            raise RetaraAPIError(
+                "invalid_availability",
+                "Each availability slot must end after it starts.",
+            )
+        return attrs
+
+
+class DoctorProfileUpdateSerializer(_DoctorOptionalProfileSerializer):
+    full_name = serializers.CharField(
+        max_length=150,
+        required=False,
+        allow_blank=True,
+        trim_whitespace=True,
+    )
     availability = serializers.ListField(
         child=AvailabilitySlotInputSerializer(),
         required=False,
@@ -279,11 +340,7 @@ class DoctorProfileUpdateSerializer(serializers.Serializer):
         return ordered
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        if "fee" in attrs and "consultation_fee" not in attrs:
-            attrs["consultation_fee"] = attrs.pop("fee")
-        elif "fee" in attrs and "consultation_fee" in attrs:
-            attrs.pop("fee")
-        return attrs
+        return _normalize_fee_field(attrs)
 
 
 def _serialize_availability(doctor: Doctor) -> list[dict[str, Any]]:

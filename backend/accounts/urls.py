@@ -51,6 +51,11 @@ urlpatterns = [
         name="admin-account-create",
     ),
     path(
+        "clinic/doctors/",
+        views.ClinicDoctorCreateView.as_view(),
+        name="clinic-doctor-create",
+    ),
+    path(
         "doctors/",
         views.DoctorListView.as_view(),
         name="doctor-list",

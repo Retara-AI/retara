@@ -19,10 +19,11 @@ interface AuthFieldProps {
   placeholder?: string;
   autoComplete?: string;
   disabled?: boolean;
-  error?: string;
+  error?: string | string[];
   hint?: string;
   inputRef?: RefObject<HTMLInputElement | null>;
   enablePasswordToggle?: boolean;
+  allowClipboard?: boolean;
 }
 
 export function AuthField({
@@ -39,12 +40,14 @@ export function AuthField({
   hint,
   inputRef,
   enablePasswordToggle = false,
+  allowClipboard = false,
 }: AuthFieldProps) {
   const [isFocused, setIsFocused] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const prefersReducedMotion = useReducedMotion();
 
   const isPasswordField = type === "password";
+  const shouldBlockClipboard = isPasswordField && !allowClipboard;
 
   const resolvedType =
     enablePasswordToggle && isPasswordField
@@ -61,9 +64,16 @@ export function AuthField({
     event.preventDefault();
   }
 
+  const errorList = Array.isArray(error)
+    ? error.filter((msg) => msg.trim().length > 0)
+    : error
+      ? [error]
+      : [];
+  const hasError = errorList.length > 0;
+
   const errorId = `${id}-error`;
   const hintId = `${id}-hint`;
-  const describedBy = [error ? errorId : null, hint ? hintId : null]
+  const describedBy = [hasError ? errorId : null, hint ? hintId : null]
     .filter(Boolean)
     .join(" ");
 
@@ -99,19 +109,19 @@ export function AuthField({
           onChange={(event) => onChange(event.target.value)}
           onFocus={() => setIsFocused(true)}
           onBlur={() => setIsFocused(false)}
-          onCopy={isPasswordField ? handleBlockClipboard : undefined}
-          onCut={isPasswordField ? handleBlockClipboard : undefined}
-          onPaste={isPasswordField ? handleBlockClipboard : undefined}
-          onDrop={isPasswordField ? handleBlockDrop : undefined}
+          onCopy={shouldBlockClipboard ? handleBlockClipboard : undefined}
+          onCut={shouldBlockClipboard ? handleBlockClipboard : undefined}
+          onPaste={shouldBlockClipboard ? handleBlockClipboard : undefined}
+          onDrop={shouldBlockClipboard ? handleBlockDrop : undefined}
           placeholder={placeholder}
           autoComplete={autoComplete}
           disabled={disabled}
-          aria-invalid={Boolean(error)}
+          aria-invalid={hasError}
           aria-describedby={describedBy || undefined}
           className={[
             styles.input,
             enablePasswordToggle ? styles.inputWithToggle : "",
-            error ? styles.inputInvalid : "",
+            hasError ? styles.inputInvalid : "",
             disabled ? styles.inputDisabled : "",
           ]
             .filter(Boolean)
@@ -171,13 +181,23 @@ export function AuthField({
         )}
       </div>
 
-      {error && (
-        <p id={errorId} role="alert" className={styles.fieldError}>
-          {error}
-        </p>
+      {hasError && (
+        errorList.length === 1 ? (
+          <p id={errorId} role="alert" className={styles.fieldError}>
+            {errorList[0]}
+          </p>
+        ) : (
+          <ul id={errorId} role="alert" className={styles.fieldErrorList}>
+            {errorList.map((msg) => (
+              <li key={msg} className={styles.fieldError}>
+                {msg}
+              </li>
+            ))}
+          </ul>
+        )
       )}
 
-      {hint && !error && (
+      {hint && !hasError && (
         <p id={hintId} className={styles.fieldHint}>
           {hint}
         </p>

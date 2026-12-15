@@ -30,6 +30,14 @@ SEEDED_ROLES: tuple[tuple[str, str], ...] = (
     (RoleCode.PATIENT, "Patient"),
 )
 
+FORCED_CHANGE_ROLES: frozenset[str] = frozenset(
+    {
+        RoleCode.CLINIC_ADMIN,
+        RoleCode.DOCTOR,
+        RoleCode.PHARMACY_USER,
+    }
+)
+
 
 class Role(models.Model):
     code = models.CharField(max_length=20, unique=True)
@@ -157,6 +165,14 @@ class User(AbstractBaseUser, PermissionsMixin):
     @property
     def is_staff(self) -> bool:
         return bool(self.role_id and self.role.code == RoleCode.SUPER_ADMIN)
+
+    @property
+    def requires_password_change(self) -> bool:
+        return bool(
+            self.must_change_password
+            and self.role_id
+            and self.role.code in FORCED_CHANGE_ROLES
+        )
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         self.username = self.username.strip()
@@ -445,6 +461,7 @@ class AuditLog(models.Model):
 
     class Action(models.TextChoices):
         ACCOUNT_CREATED = "account_created", "Account created"
+        PASSWORD_CHANGED = "password_changed", "Password changed"
 
     actor_user = models.ForeignKey(
         settings.AUTH_USER_MODEL,

@@ -11,7 +11,10 @@ from typing import Any, Callable
 from django.conf import settings
 from django.contrib.auth import login as auth_login
 from django.contrib.auth import logout as auth_logout
+from django.contrib.auth import update_session_auth_hash
 from django.contrib.auth.hashers import check_password, make_password
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.mail import send_mail
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
@@ -51,8 +54,10 @@ from .permissions import (
     IsPatient,
     IsPharmacyUser,
     IsSuperAdmin,
+    PasswordChangeCompleted,
 )
 from .serializers import (
+    ChangePasswordSerializer,
     ClinicDoctorCreateSerializer,
     DoctorProfileUpdateSerializer,
     LoginSerializer,
@@ -106,10 +111,23 @@ class HealthView(APIView):
 class CsrfCookieView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
+    allow_pending_password_change = True
 
     @method_decorator(ensure_csrf_cookie)
     def get(self, request: Request) -> Response:
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class PasswordPolicyView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    allow_pending_password_change = True
+
+    def get(self, request: Request) -> Response:
+        return Response(
+            {"min_length": settings.PASSWORD_MIN_LENGTH},
+            status=status.HTTP_200_OK,
+        )
 
 
 class LoginView(APIView):
@@ -217,6 +235,7 @@ class LoginView(APIView):
 class LogoutView(APIView):
     authentication_classes = [EnforceCsrfOnlyAuthentication]
     permission_classes = [AllowAny]
+    allow_pending_password_change = True
 
     def post(self, request: Request) -> Response:
         auth_logout(request._request)
@@ -224,10 +243,124 @@ class LogoutView(APIView):
 
 
 class MeView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted]
+    allow_pending_password_change = True
 
     def get(self, request: Request) -> Response:
         return Response({"user": serialize_user(request.user)}, status=status.HTTP_200_OK)
+
+
+class ChangePasswordView(APIView):
+    """Forces first-login temporary password replacement for eligible roles."""
+
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted]
+    allow_pending_password_change = True
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "auth_change_password"
+
+    def post(self, request: Request) -> Response:
+        if not request.user.requires_password_change:
+            return Response(
+                {
+                    "code": "password_change_not_required",
+                    "message": "A password change is not required for this account.",
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        serializer = ChangePasswordSerializer(data=request.data)
+        if not serializer.is_valid():
+            errors: dict[str, list[str]] = {}
+            first_message = "Please review the highlighted fields and try again."
+            for field, msgs in serializer.errors.items():
+                field_msgs = [str(m) for m in (msgs if isinstance(msgs, list) else [msgs])]
+                errors[str(field)] = field_msgs
+                if field_msgs and first_message == "Please review the highlighted fields and try again.":
+                    first_message = field_msgs[0]
+            return Response(
+                {
+                    "code": "validation_error",
+                    "message": first_message,
+                    "errors": errors,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        current_password: str = serializer.validated_data["current_password"]
+        new_password: str = serializer.validated_data["new_password"]
+
+        if not request.user.check_password(current_password):
+            msg = "Your temporary password is incorrect."
+            return Response(
+                {
+                    "code": "validation_error",
+                    "message": msg,
+                    "errors": {"current_password": [msg]},
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        new_password_errors: list[str] = []
+        try:
+            validate_password(new_password, user=request.user)
+        except DjangoValidationError as exc:
+            new_password_errors.extend(str(m) for m in exc.messages)
+
+        if new_password == current_password or request.user.check_password(new_password):
+            diff_msg = "Your new password must differ from your temporary password."
+            if diff_msg not in new_password_errors:
+                new_password_errors.append(diff_msg)
+
+        if new_password_errors:
+            return Response(
+                {
+                    "code": "validation_error",
+                    "message": new_password_errors[0],
+                    "errors": {"new_password": new_password_errors},
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            locked_user = User.objects.select_for_update(of=("self",)).get(
+                pk=request.user.pk
+            )
+            if not locked_user.requires_password_change:
+                return Response(
+                    {
+                        "code": "password_change_not_required",
+                        "message": "A password change is not required for this account.",
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            locked_user.set_password(new_password)
+            locked_user.must_change_password = False
+            locked_user.failed_login_attempts = 0
+            locked_user.locked_until = None
+            locked_user.save(
+                update_fields=[
+                    "password",
+                    "must_change_password",
+                    "failed_login_attempts",
+                    "locked_until",
+                    "updated_at",
+                ]
+            )
+            AuditLog.objects.create(
+                actor_user=locked_user,
+                action=AuditLog.Action.PASSWORD_CHANGED,
+                entity_type="user",
+                entity_id=locked_user.id,
+                ip_address=_client_ip(request),
+                changes={"reason": "first_login"},
+            )
+
+        request._request.user = locked_user
+        update_session_auth_hash(request._request, locked_user)
+        return Response(
+            {"user": serialize_user(locked_user)},
+            status=status.HTTP_200_OK,
+        )
 
 
 def _unique_username(email: str) -> str:
@@ -514,7 +647,7 @@ def build_summary(role_code: str) -> list[dict[str, Any]]:
 
 
 class BaseWorkspaceView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted]
     workspace_slug = ""
 
     def get(self, request: Request) -> Response:
@@ -531,27 +664,27 @@ class BaseWorkspaceView(APIView):
 
 
 class PatientWorkspaceView(BaseWorkspaceView):
-    permission_classes = [IsAuthenticated, IsPatient]
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted, IsPatient]
     workspace_slug = "patient"
 
 
 class DoctorWorkspaceView(BaseWorkspaceView):
-    permission_classes = [IsAuthenticated, IsDoctor]
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted, IsDoctor]
     workspace_slug = "doctor"
 
 
 class ClinicAdminWorkspaceView(BaseWorkspaceView):
-    permission_classes = [IsAuthenticated, IsClinicAdmin]
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted, IsClinicAdmin]
     workspace_slug = "clinic-admin"
 
 
 class PharmacyWorkspaceView(BaseWorkspaceView):
-    permission_classes = [IsAuthenticated, IsPharmacyUser]
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted, IsPharmacyUser]
     workspace_slug = "pharmacy"
 
 
 class SuperAdminWorkspaceView(BaseWorkspaceView):
-    permission_classes = [IsAuthenticated, IsSuperAdmin]
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted, IsSuperAdmin]
     workspace_slug = "super-admin"
 
 
@@ -610,7 +743,7 @@ def _client_ip(request: Request) -> str | None:
 class SuperAdminAccountCreateView(APIView):
     """Creates clinic or pharmacy organization accounts and emails initial credentials."""
 
-    permission_classes = [IsAuthenticated, IsSuperAdmin]
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted, IsSuperAdmin]
 
     def post(self, request: Request) -> Response:
         serializer = SuperAdminAccountCreateSerializer(data=request.data)
@@ -753,7 +886,7 @@ def _resolve_active_clinic(user: User) -> Clinic:
 class ClinicDoctorCreateView(APIView):
     """Allows a Clinic Administrator to list and create doctor accounts in their own clinic."""
 
-    permission_classes = [IsAuthenticated, IsClinicAdmin]
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted, IsClinicAdmin]
 
     def get(self, request: Request) -> Response:
         clinic = _resolve_active_clinic(request.user)
@@ -999,7 +1132,7 @@ def _resolve_doctor_profile(user: User) -> Doctor:
 class DoctorMeProfileView(APIView):
     """Allows an authenticated doctor to view and update their own profile."""
 
-    permission_classes = [IsAuthenticated, IsDoctor]
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted, IsDoctor]
 
     def get(self, request: Request) -> Response:
         doctor = _resolve_doctor_profile(request.user)
@@ -1084,7 +1217,7 @@ def _paginate_directory(
 class DoctorListView(APIView):
     """Authenticated active-only doctor directory with optional search filters."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted]
 
     def get(self, request: Request) -> Response:
         queryset = (
@@ -1121,7 +1254,7 @@ class DoctorListView(APIView):
 class ClinicListView(APIView):
     """Authenticated active-only clinic directory with optional search filters."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted]
 
     def get(self, request: Request) -> Response:
         eligible_doctors_qs = Doctor.objects.filter(

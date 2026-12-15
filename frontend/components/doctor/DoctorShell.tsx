@@ -108,6 +108,11 @@ export function DoctorShell({
         return;
       }
 
+      if (me.user.must_change_password) {
+        router.replace("/change-password");
+        return;
+      }
+
       if (me.user.role !== "doctor") {
         router.replace(`/dashboard/${workspaceSlugForRole(me.user.role)}`);
         return;

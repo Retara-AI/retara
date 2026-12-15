@@ -131,6 +131,74 @@ Flushes the active Django session (idempotent: also returns `204` if already log
 
 ---
 
+### 4b. Change Temporary Password (First Login — AUTH-11)
+`POST /api/auth/change-password/`
+
+Replaces a temporary initial password on first login for `clinic_admin`, `doctor`, and `pharmacy_user` accounts (`must_change_password = true`), clears `must_change_password`, clears `failed_login_attempts` / `locked_until`, writes an `AuditLog` (`password_changed`, `changes={"reason": "first_login"}`), and rotates the session key (`update_session_auth_hash`) so the active session stays signed in while older sessions are invalidated.
+
+- **Auth**: Session cookie + CSRF required (`X-CSRFToken`)
+- **Throttle**: `10/hour` per user (scope `auth_change_password`)
+- **Request Body**:
+```json
+{
+  "current_password": "Temp-Pass-123",
+  "new_password": "My-Secure-EyeCare-99"
+}
+```
+- **Password rules**: validated by Django `AUTH_PASSWORD_VALIDATORS` (minimum length from `settings.PASSWORD_MIN_LENGTH` = `12`, not a common password, not entirely numeric, not too similar to username or email), maximum length `128`, and must differ from `current_password` (no arbitrary composition rules).
+- **Policy endpoint**: `GET /api/auth/password-policy/` (`AllowAny`, `allow_pending_password_change = True`) returns `200 {"min_length": 12}` from `settings.PASSWORD_MIN_LENGTH` so the UI never hard-codes the minimum length.
+- **`200 OK`**:
+```json
+{
+  "user": {
+    "id": 6,
+    "username": "doctor_pending",
+    "email": "doctor.pending@retara.local",
+    "full_name": "Dr. Pending Doctor",
+    "role": "doctor",
+    "must_change_password": false
+  }
+}
+```
+- **`400 Bad Request`** (wrong `current_password` or invalid `new_password`; flag stays `true`):
+```json
+{
+  "code": "validation_error",
+  "message": "This password is too short. It must contain at least 12 characters.",
+  "errors": {
+    "new_password": [
+      "This password is too short. It must contain at least 12 characters."
+    ]
+  }
+}
+```
+- **`401 Unauthorized`**: `not_authenticated`
+- **`403 Forbidden`**: `password_change_not_required` (already changed, or role is `patient` / `super_admin`)
+- **`429 Too Many Requests`**: `too_many_requests`
+
+#### First-Login Gate & Allow-List
+While `user.requires_password_change` is `true` (`must_change_password = true` and `role` in `clinic_admin`, `doctor`, `pharmacy_user`), `PasswordChangeCompleted` blocks every other authenticated endpoint with:
+```json
+{
+  "code": "password_change_required",
+  "message": "You must choose a new password before continuing."
+}
+```
+Only four auth endpoints set `allow_pending_password_change = True`:
+- `GET /api/auth/csrf/`
+- `GET /api/auth/me/`
+- `POST /api/auth/logout/`
+- `POST /api/auth/change-password/`
+
+*(Public `AllowAny` endpoints such as `login`, `register`, `verify-email`, `password-reset`, and `health` remain unaffected.)*
+
+#### Cross-Ticket Contract Rules
+- **ADM-01** (`POST /api/admin/accounts/`) and **CLN-02** (`POST /api/clinic/doctors/`) must create `clinic_admin`, `pharmacy_user`, and `doctor` accounts with `must_change_password = true`.
+- **AUTH-01** (`POST /api/auth/register/`) leaves `must_change_password = false` for self-registered patients.
+- **AUTH-03** (`POST /api/auth/password-reset/confirm/`) must set `must_change_password = false` when a user resets their password via email link.
+
+---
+
 ### 5. Patient Sign-Up
 `POST /api/auth/register/`
 

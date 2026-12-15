@@ -99,6 +99,8 @@ export type AuthErrorCode =
   | "account_locked"
   | "too_many_requests"
   | "not_authenticated"
+  | "password_change_required"
+  | "password_change_not_required"
   | "forbidden"
   | "email_taken"
   | "username_taken"
@@ -148,10 +150,25 @@ export type WorkspaceResult =
   | { ok: false; forbidden: true }
   | { ok: false; error: AuthError };
 
+export interface ChangePasswordRequest {
+  current_password: string;
+  new_password: string;
+}
+
+export interface ChangePasswordFieldErrors {
+  current_password?: string[];
+  new_password?: string[];
+}
+
+export type ChangePasswordResult =
+  | { ok: true; user: AuthUser }
+  | { ok: false; error: AuthError; fieldErrors?: ChangePasswordFieldErrors };
+
 interface ApiErrorPayload {
   code?: string;
   message?: string;
   retry_after_seconds?: number;
+  errors?: ChangePasswordFieldErrors;
 }
 
 interface ApiUserPayload {
@@ -177,6 +194,47 @@ const MOCK_DEMO_USER: AuthUser = {
   must_change_password: false,
 };
 
+const MOCK_PENDING_USERS: Record<string, AuthUser> = {
+  "clinic-first": {
+    id: 101,
+    username: "clinic-first",
+    email: "clinic.first@retara.health",
+    full_name: "Pending Clinic Admin",
+    role: "clinic_admin",
+    must_change_password: true,
+  },
+  "doctor-first": {
+    id: 102,
+    username: "doctor-first",
+    email: "doctor.first@retara.health",
+    full_name: "Dr. Pending Doctor",
+    role: "doctor",
+    must_change_password: true,
+  },
+  "pharmacy-first": {
+    id: 103,
+    username: "pharmacy-first",
+    email: "pharmacy.first@retara.health",
+    full_name: "Pending Pharmacy User",
+    role: "pharmacy_user",
+    must_change_password: true,
+  },
+};
+
+function getMockUserFromCookie(cookieValue: string | null): AuthUser | null {
+  if (!cookieValue) return null;
+  if (cookieValue.startsWith("mock-pending:")) {
+    const key = cookieValue.slice("mock-pending:".length);
+    return MOCK_PENDING_USERS[key] ?? null;
+  }
+  if (cookieValue.startsWith("mock-changed:")) {
+    const key = cookieValue.slice("mock-changed:".length);
+    const base = MOCK_PENDING_USERS[key];
+    return base ? { ...base, must_change_password: false } : null;
+  }
+  return MOCK_DEMO_USER;
+}
+
 let csrfFetchedInSession = false;
 
 function wait(ms: number): Promise<void> {
@@ -200,11 +258,11 @@ function getCookie(name: string): string | null {
   return null;
 }
 
-function setMockSessionCookie(): void {
+function setMockSessionCookie(value = "mock-session-active"): void {
   if (typeof document === "undefined") {
     return;
   }
-  document.cookie = `${MOCK_SESSION_COOKIE}=mock-session-active; Path=/; SameSite=Lax`;
+  document.cookie = `${MOCK_SESSION_COOKIE}=${encodeURIComponent(value)}; Path=/; SameSite=Lax`;
 }
 
 function clearMockSessionCookie(): void {
@@ -218,6 +276,12 @@ export function redirectToExpiredLogin(): void {
   if (typeof window !== "undefined") {
     clearMockSessionCookie();
     window.location.replace("/login?reason=expired");
+  }
+}
+
+export function redirectToChangePassword(): void {
+  if (typeof window !== "undefined" && window.location.pathname !== "/change-password") {
+    window.location.replace("/change-password");
   }
 }
 
@@ -268,11 +332,21 @@ async function parseJsonSafe(response: Response): Promise<unknown> {
   }
 }
 
+function toStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const items = value.filter((item): item is string => typeof item === "string");
+  return items.length > 0 ? items : undefined;
+}
+
 function extractErrorPayload(data: unknown): ApiErrorPayload {
   if (!data || typeof data !== "object") {
     return {};
   }
   const record = data as Record<string, unknown>;
+  const rawErrors =
+    record.errors && typeof record.errors === "object"
+      ? (record.errors as Record<string, unknown>)
+      : undefined;
   return {
     code: typeof record.code === "string" ? record.code : undefined,
     message: typeof record.message === "string" ? record.message : undefined,
@@ -281,6 +355,12 @@ function extractErrorPayload(data: unknown): ApiErrorPayload {
         Number.isFinite(record.retry_after_seconds)
         ? Math.max(0, Math.ceil(record.retry_after_seconds))
         : undefined,
+    errors: rawErrors
+      ? {
+          current_password: toStringArray(rawErrors.current_password),
+          new_password: toStringArray(rawErrors.new_password),
+        }
+      : undefined,
   };
 }
 
@@ -349,6 +429,14 @@ export async function apiFetch(
     redirectToExpiredLogin();
   }
 
+  if (response.status === 403 && typeof window !== "undefined") {
+    const cloned = response.clone();
+    const payload = extractErrorPayload(await parseJsonSafe(cloned));
+    if (payload.code === "password_change_required") {
+      redirectToChangePassword();
+    }
+  }
+
   return response;
 }
 
@@ -393,6 +481,15 @@ export async function login(payload: LoginRequest): Promise<LoginResult> {
           message:
             "This account has been disabled. Contact your clinic administrator or support for assistance.",
         },
+      };
+    }
+
+    const pendingUser = MOCK_PENDING_USERS[identifier];
+    if (pendingUser && password === "Temp-Pass-123") {
+      setMockSessionCookie(`mock-pending:${identifier}`);
+      return {
+        ok: true,
+        user: pendingUser,
       };
     }
 
@@ -535,9 +632,10 @@ export async function getMe(options?: {
 
   if (IS_MOCK_MODE) {
     await wait(260);
-    const hasSession = Boolean(getCookie(MOCK_SESSION_COOKIE));
-    if (hasSession) {
-      return { ok: true, user: MOCK_DEMO_USER };
+    const cookieVal = getCookie(MOCK_SESSION_COOKIE);
+    const mockUser = getMockUserFromCookie(cookieVal);
+    if (mockUser) {
+      return { ok: true, user: mockUser };
     }
     if (redirectOn401) {
       redirectToExpiredLogin();
@@ -1156,3 +1254,210 @@ export async function createSuperAdminAccount(
   }
 }
 
+
+export interface PasswordPolicy {
+  min_length: number;
+}
+
+export async function getPasswordPolicy(): Promise<PasswordPolicy | null> {
+  if (IS_MOCK_MODE) {
+    return null;
+  }
+  try {
+    const response = await apiFetch("/api/auth/password-policy/", {
+      method: "GET",
+      skipUnauthorizedRedirect: true,
+    });
+    if (!response.ok) {
+      return null;
+    }
+    const data = (await parseJsonSafe(response)) as { min_length?: unknown } | null;
+    if (data && typeof data.min_length === "number" && data.min_length > 0) {
+      return { min_length: data.min_length };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function changePassword(
+  payload: ChangePasswordRequest
+): Promise<ChangePasswordResult> {
+  const currentPassword = payload.current_password;
+  const newPassword = payload.new_password;
+
+  if (IS_MOCK_MODE) {
+    await wait(MOCK_DELAY_MS);
+    const cookieVal = getCookie(MOCK_SESSION_COOKIE);
+    const currentUser = getMockUserFromCookie(cookieVal);
+
+    if (!currentUser) {
+      redirectToExpiredLogin();
+      return {
+        ok: false,
+        error: {
+          code: "not_authenticated",
+          status: 401,
+          message: "Your session has expired. Please sign in again.",
+        },
+      };
+    }
+
+    if (!currentUser.must_change_password) {
+      return {
+        ok: false,
+        error: {
+          code: "password_change_not_required",
+          status: 403,
+          message: "A password change is not required for this account.",
+        },
+      };
+    }
+
+    if (currentPassword !== "Temp-Pass-123") {
+      const msg = "Your temporary password is incorrect.";
+      return {
+        ok: false,
+        error: { code: "validation_error", status: 400, message: msg },
+        fieldErrors: { current_password: [msg] },
+      };
+    }
+
+    const errors: string[] = [];
+    if (/^\d+$/.test(newPassword)) {
+      errors.push("This password is entirely numeric.");
+    }
+    if (newPassword === currentPassword) {
+      errors.push("Your new password must differ from your temporary password.");
+    }
+    if (["password123", "1234567890", "qwerty12345"].includes(newPassword.toLowerCase())) {
+      errors.push("This password is too common.");
+    }
+    if (
+      newPassword.toLowerCase().includes(currentUser.username.toLowerCase()) ||
+      newPassword.toLowerCase().includes(currentUser.email.split("@")[0].toLowerCase())
+    ) {
+      errors.push("The password is too similar to the username.");
+    }
+
+    if (errors.length > 0) {
+      return {
+        ok: false,
+        error: { code: "validation_error", status: 400, message: errors[0] },
+        fieldErrors: { new_password: errors },
+      };
+    }
+
+    if (cookieVal && cookieVal.startsWith("mock-pending:")) {
+      const key = cookieVal.slice("mock-pending:".length);
+      setMockSessionCookie(`mock-changed:${key}`);
+    }
+    return {
+      ok: true,
+      user: { ...currentUser, must_change_password: false },
+    };
+  }
+
+  try {
+    const response = await apiFetch("/api/auth/change-password/", {
+      method: "POST",
+      body: JSON.stringify({
+        current_password: currentPassword,
+        new_password: newPassword,
+      }),
+    });
+
+    const data = await parseJsonSafe(response);
+    if (response.ok) {
+      const user = parseAuthUser(data);
+      if (user) {
+        return { ok: true, user };
+      }
+      return {
+        ok: false,
+        error: {
+          code: "server_error",
+          status: response.status,
+          message: "Received an unexpected response from the server. Please try again.",
+          retryable: true,
+        },
+      };
+    }
+
+    const err = extractErrorPayload(data);
+
+    if (response.status === 401) {
+      return {
+        ok: false,
+        error: {
+          code: "not_authenticated",
+          status: 401,
+          message: err.message ?? "Your session has expired. Please sign in again.",
+        },
+      };
+    }
+
+    if (response.status === 403) {
+      return {
+        ok: false,
+        error: {
+          code:
+            err.code === "password_change_not_required"
+              ? "password_change_not_required"
+              : "forbidden",
+          status: 403,
+          message: err.message ?? "Password change is not allowed right now.",
+        },
+      };
+    }
+
+    if (response.status === 429) {
+      return {
+        ok: false,
+        error: {
+          code: "too_many_requests",
+          status: 429,
+          message:
+            err.message ??
+            "Too many password change attempts. Please wait and try again.",
+          retryable: true,
+        },
+      };
+    }
+
+    if (response.status === 400) {
+      return {
+        ok: false,
+        error: {
+          code: "validation_error",
+          status: 400,
+          message: err.message ?? "Please review the highlighted fields.",
+        },
+        fieldErrors: err.errors,
+      };
+    }
+
+    return {
+      ok: false,
+      error: {
+        code: "server_error",
+        status: response.status,
+        message:
+          err.message ??
+          "Something went wrong while updating your password. Please try again.",
+        retryable: true,
+      },
+    };
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "network_error",
+        message:
+          "We couldn’t reach the authentication service. Check your connection and try again.",
+        retryable: true,
+      },
+    };
+  }
+}

@@ -48,6 +48,11 @@ export function WorkspaceShell({ slug }: WorkspaceShellProps) {
       return;
     }
 
+    if (me.user.must_change_password) {
+      router.replace("/change-password");
+      return;
+    }
+
     setUser(me.user);
 
     const result = await getWorkspace(slug);

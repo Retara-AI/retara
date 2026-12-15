@@ -1,15 +1,17 @@
 from decimal import Decimal
 from typing import Any
 
+from django.conf import settings
 from rest_framework import serializers
 
 from .exceptions import RetaraAPIError
 from .models import Clinic, Doctor, RoleCode, User
 
-MIN_PASSWORD_LENGTH = 12
+MIN_PASSWORD_LENGTH: int = settings.PASSWORD_MIN_LENGTH
 
 PASSWORD_STRENGTH_MESSAGE = (
-    "Password must be at least 12 characters, including a number and a symbol."
+    f"Password must be at least {MIN_PASSWORD_LENGTH} characters, "
+    "including a number and a symbol."
 )
 
 
@@ -187,6 +189,21 @@ class SuperAdminAccountCreateSerializer(serializers.Serializer):
         return attrs
 
 
+class ChangePasswordSerializer(serializers.Serializer):
+    current_password = serializers.CharField(
+        max_length=128,
+        trim_whitespace=False,
+        allow_blank=False,
+        write_only=True,
+    )
+    new_password = serializers.CharField(
+        max_length=128,
+        trim_whitespace=False,
+        allow_blank=False,
+        write_only=True,
+    )
+
+
 def serialize_user(user: User) -> dict[str, Any]:
     return {
         "id": user.id,
@@ -194,7 +211,7 @@ def serialize_user(user: User) -> dict[str, Any]:
         "email": user.email,
         "full_name": user.full_name,
         "role": user.role.code,
-        "must_change_password": user.must_change_password,
+        "must_change_password": user.requires_password_change,
     }
 
 

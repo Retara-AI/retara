@@ -5,7 +5,7 @@ import {
   CONTACT_EMAIL,
   GITHUB_URL,
   FIGMA_URL,
-  APP_URL,
+  LOGIN_URL,
 } from "@/lib/site";
 
 export const Footer: FC = () => {
@@ -98,7 +98,7 @@ export const Footer: FC = () => {
               Start screening your patients with AI-powered analysis.
             </p>
             <a
-              href={APP_URL}
+              href={LOGIN_URL}
               className="inline-flex items-center justify-center px-5 py-2.5 rounded-full bg-[var(--primary)] text-white font-medium text-xs shadow-xs hover:brightness-110 active:scale-95 transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
             >
               Open the App

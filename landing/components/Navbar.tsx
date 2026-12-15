@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef, type FC } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { APP_URL, NAV_LINKS, SITE_METADATA } from "@/lib/site";
+import { LOGIN_URL, NAV_LINKS, SITE_METADATA } from "@/lib/site";
 
 export const Navbar: FC = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -74,7 +74,7 @@ export const Navbar: FC = () => {
         {/* CTA Button */}
         <div className="hidden sm:flex items-center gap-4">
           <a
-            href={APP_URL}
+            href={LOGIN_URL}
             className="inline-flex items-center justify-center px-6 py-2.5 rounded-full font-medium text-sm shadow-sm hover:brightness-110 active:scale-95 transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
             style={{ backgroundColor: "#1040d0", color: "#ffffff" }}
           >
@@ -157,7 +157,7 @@ export const Navbar: FC = () => {
 
               <div className="pt-6 border-t border-slate-200 flex flex-col gap-3">
                 <a
-                  href={APP_URL}
+                  href={LOGIN_URL}
                   onClick={() => setMobileMenuOpen(false)}
                   className="w-full inline-flex items-center justify-center px-6 py-3.5 rounded-full font-medium text-sm shadow-md hover:brightness-110 active:scale-95 transition-all text-center"
                   style={{ backgroundColor: "#1040d0", color: "#ffffff" }}

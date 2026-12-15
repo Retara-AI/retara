@@ -9,14 +9,19 @@ Past work and known problems: docs/ai/worklog/ (read the 5 newest files).
 
 ## Layout
 - backend/     Django 5.2 + Django REST Framework (PostgreSQL; SQLite for quick start)
-- frontend/    Next.js (App Router, TypeScript)
-- ai-services/ FastAPI. Called only by the Django backend.
+- frontend/    Next.js (App Router, TypeScript) — product app (port 3000)
+- landing/     Next.js (App Router, TypeScript, Tailwind) — marketing site (port 3001)
+- ai-services/ FastAPI. Called only by the Django backend (port 8001).
+- scripts/     Local dev orchestration (`dev.sh`)
 - docs/        report, diagrams, minutes, AI notes
 Flow: browser -> Next.js (/api proxy) -> Django -> FastAPI
+Rule: `landing/` is a separate app; links between apps use the `NEXT_PUBLIC_*` URLs only (`NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_LANDING_URL`).
 
 ## Commands
+- all apps:    `bash scripts/dev.sh` (add `--with-ai` for ai-services)
 - backend:     cd backend; source .venv/Scripts/activate; python manage.py runserver | test | migrate
 - frontend:    cd frontend; npm run dev | npm run lint | npm run build
+- landing:     cd landing; npm run dev | npm run lint | npm run build
 - ai-services: cd ai-services; source .venv/Scripts/activate; uvicorn app.main:app --port 8001 --reload; pytest
 
 ## Roles (use these exact names)

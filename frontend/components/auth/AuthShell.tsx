@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { LANDING_URL } from "@/lib/links";
 import { RetaraLogo } from "./RetaraLogo";
 import { AuthShowcaseFloat } from "./AuthShowcaseFloat";
 import styles from "./AuthShell.module.css";
@@ -13,7 +14,7 @@ export function AuthShell({ children }: AuthShellProps) {
   return (
     <div className={styles.page}>
       <header className={styles.mobileTopBar}>
-        <RetaraLogo variant="auth" href="/login" />
+        <RetaraLogo variant="auth" href={LANDING_URL} />
         <div className={styles.helpLinkGroup}>
           <span>Need help?</span>
           <a href="mailto:support@retara.health" className={styles.helpLink}>
@@ -24,7 +25,7 @@ export function AuthShell({ children }: AuthShellProps) {
 
       <aside className={styles.showcasePane} aria-label="Retara platform overview">
         <div className={styles.desktopLogo}>
-          <RetaraLogo variant="auth" href="/login" />
+          <RetaraLogo variant="auth" href={LANDING_URL} />
         </div>
 
         <div className={styles.showcaseBody}>

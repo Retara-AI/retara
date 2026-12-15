@@ -7,7 +7,7 @@ import {
   useReducedMotion,
   motion,
 } from "framer-motion";
-import { APP_URL } from "@/lib/site";
+import { LOGIN_URL } from "@/lib/site";
 
 /* ═══════════════════════════════════════════════════════
    Constants
@@ -139,7 +139,7 @@ function StaticFallback({ mobile }: { mobile: boolean }) {
             </h2>
             <div className="flex flex-col sm:flex-row gap-4 justify-center mt-8">
               <a
-                href={APP_URL}
+                href={LOGIN_URL}
                 className="inline-flex items-center justify-center min-w-[190px] h-13 px-8 rounded-full font-semibold text-base shadow-lg"
                 style={{ backgroundColor: "#1040d0", color: "#ffffff" }}
               >
@@ -552,7 +552,7 @@ const EyeScroll: FC = () => {
           </p>
           <div className="flex flex-col sm:flex-row items-center gap-4 mt-8 pointer-events-auto">
             <a
-              href={APP_URL}
+              href={LOGIN_URL}
               className="inline-flex items-center justify-center min-w-[190px] h-13 px-8 rounded-full font-semibold text-base shadow-lg hover:brightness-110 active:scale-95 transition-all duration-150"
               style={{ backgroundColor: "#1040d0", color: "#ffffff" }}
             >

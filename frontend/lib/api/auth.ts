@@ -33,6 +33,9 @@ export function roleToPath(role: UserRole): string {
   if (role === "super_admin") {
     return "/super-admin";
   }
+  if (role === "clinic_admin") {
+    return "/clinic-admin";
+  }
   return `/dashboard/${workspaceSlugForRole(role)}`;
 }
 

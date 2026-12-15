@@ -14,7 +14,7 @@ from django.contrib.auth import logout as auth_logout
 from django.contrib.auth.hashers import check_password, make_password
 from django.core.mail import send_mail
 from django.db import IntegrityError, transaction
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -59,6 +59,7 @@ from .serializers import (
     PasswordResetRequestSerializer,
     RegisterSerializer,
     SuperAdminAccountCreateSerializer,
+    serialize_clinic_doctor,
     serialize_doctor_profile,
     serialize_public_doctor,
     serialize_user,
@@ -734,21 +735,121 @@ def _reject_mismatched_clinic_override(request_data: Any, own_clinic_id: int) ->
             raise PermissionDenied()
 
 
+def _resolve_active_clinic(user: User) -> Clinic:
+    clinic = Clinic.objects.filter(admin_user=user).first()
+    if clinic is None:
+        raise RetaraAPIError(
+            "clinic_not_found",
+            "No clinic is linked to this administrator account.",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    if not clinic.is_active:
+        raise PermissionDenied()
+    return clinic
+
+
 class ClinicDoctorCreateView(APIView):
-    """Allows a Clinic Administrator to create doctor accounts in their own clinic."""
+    """Allows a Clinic Administrator to list and create doctor accounts in their own clinic."""
 
     permission_classes = [IsAuthenticated, IsClinicAdmin]
 
-    def post(self, request: Request) -> Response:
-        clinic = Clinic.objects.filter(admin_user=request.user).first()
-        if clinic is None:
-            raise RetaraAPIError(
-                "clinic_not_found",
-                "No clinic is linked to this administrator account.",
-                status_code=status.HTTP_400_BAD_REQUEST,
+    def get(self, request: Request) -> Response:
+        clinic = _resolve_active_clinic(request.user)
+        _reject_mismatched_clinic_override(request.query_params, clinic.id)
+
+        base_queryset = (
+            Doctor.objects.select_related("user", "clinic")
+            .prefetch_related("availability_slots")
+            .filter(clinic=clinic)
+            .order_by("id")
+        )
+
+        agg = base_queryset.aggregate(
+            total_doctors=Count("id"),
+            active_accounts=Count(
+                "id",
+                filter=Q(is_active=True, user__is_active=True),
+            ),
+            pending_password_change=Count(
+                "id",
+                filter=Q(
+                    is_active=True,
+                    user__is_active=True,
+                    user__must_change_password=True,
+                ),
+            ),
+        )
+        total_doctors = agg["total_doctors"]
+        active_accounts = agg["active_accounts"]
+        pending_password_change = agg["pending_password_change"]
+        inactive_accounts = total_doctors - active_accounts
+        specialties = sorted(
+            {
+                value.strip()
+                for value in base_queryset.exclude(specialty="").values_list(
+                    "specialty", flat=True
+                )
+                if value and value.strip()
+            },
+            key=str.lower,
+        )
+
+        queryset = base_queryset
+        query = request.query_params.get("q", "").strip()
+        specialty = request.query_params.get("specialty", "").strip()
+        account_status = request.query_params.get("status", "").strip().lower()
+
+        if query:
+            queryset = queryset.filter(
+                Q(full_name__icontains=query)
+                | Q(specialty__icontains=query)
+                | Q(user__email__icontains=query)
+                | Q(user__username__icontains=query)
             )
-        if not clinic.is_active:
-            raise PermissionDenied()
+        if specialty:
+            queryset = queryset.filter(specialty__iexact=specialty)
+        if account_status == "active":
+            queryset = queryset.filter(
+                is_active=True,
+                user__is_active=True,
+                user__must_change_password=False,
+            )
+        elif account_status == "pending_password_change":
+            queryset = queryset.filter(
+                is_active=True,
+                user__is_active=True,
+                user__must_change_password=True,
+            )
+        elif account_status == "inactive":
+            queryset = queryset.filter(
+                Q(is_active=False) | Q(user__is_active=False)
+            )
+
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(queryset, request, view=self)
+        items = [serialize_clinic_doctor(doc) for doc in page]
+        response = paginator.get_paginated_response(items)
+        response.data = {
+            "clinic": {
+                "id": clinic.id,
+                "name": clinic.name,
+                "city": clinic.city,
+                "is_active": clinic.is_active,
+            },
+            "summary": {
+                "total_doctors": total_doctors,
+                "active_accounts": active_accounts,
+                "pending_password_change": pending_password_change,
+                "inactive_accounts": inactive_accounts,
+                "specialties_count": len(specialties),
+                "specialties": specialties,
+            },
+            **response.data,
+        }
+        return response
+
+    def post(self, request: Request) -> Response:
+        clinic = _resolve_active_clinic(request.user)
 
         _reject_mismatched_clinic_override(request.data, clinic.id)
 

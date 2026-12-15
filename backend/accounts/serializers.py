@@ -382,6 +382,27 @@ def serialize_doctor_profile(doctor: Doctor) -> dict[str, Any]:
     }
 
 
+def serialize_clinic_doctor(doctor: Doctor) -> dict[str, Any]:
+    """Serialize a clinic doctor row for the Clinic Administrator roster."""
+    return {
+        "id": doctor.id,
+        "user_id": doctor.user_id,
+        "username": doctor.user.username,
+        "email": doctor.user.email,
+        "full_name": doctor.full_name,
+        "clinic_id": doctor.clinic_id,
+        "clinic_name": doctor.clinic.name,
+        "specialty": doctor.specialty,
+        "license_number": doctor.license_number,
+        "availability": _serialize_availability(doctor),
+        "is_active": doctor.is_active,
+        "user_is_active": doctor.user.is_active,
+        "must_change_password": doctor.user.must_change_password,
+        "created_at": doctor.created_at.isoformat(),
+        "updated_at": doctor.updated_at.isoformat(),
+    }
+
+
 def serialize_public_doctor(doctor: Doctor) -> dict[str, Any]:
     fee_str = (
         f"{doctor.consultation_fee:.2f}"

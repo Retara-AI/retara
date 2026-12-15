@@ -238,7 +238,9 @@ class OrganizationAndDoctorModelTests(APITestCase):
         with self.assertRaises(ValidationError):
             Pharmacy.objects.create(user=self.patient_user, name="Bad Pharmacy 2")
 
-        clinic = Clinic.objects.create(admin_user=self.clinic_admin, name="Valid Clinic")
+        clinic = Clinic.objects.create(
+            admin_user=self.clinic_admin, name="Valid Clinic"
+        )
         invalid_doctor = Doctor(user=self.patient_user, clinic=clinic)
         with self.assertRaises(ValidationError) as doc_err:
             invalid_doctor.full_clean()
@@ -729,7 +731,9 @@ class RegistrationApiTests(APITestCase):
 
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(resp.json()["code"], "email_taken")
-        self.assertEqual(User.objects.filter(email__iexact="new.patient@retara.local").count(), 1)
+        self.assertEqual(
+            User.objects.filter(email__iexact="new.patient@retara.local").count(), 1
+        )
 
     def test_register_rejects_weak_password(self) -> None:
         resp = self.client.post(
@@ -1095,9 +1099,9 @@ class PasswordResetTests(APITestCase):
         self._request_reset(client, csrf, self.user.email)
         reset_token = self._emailed_token()
 
-        EmailToken.objects.filter(
-            purpose=EmailToken.Purpose.PASSWORD_RESET
-        ).update(expires_at=timezone.now() - timedelta(minutes=1))
+        EmailToken.objects.filter(purpose=EmailToken.Purpose.PASSWORD_RESET).update(
+            expires_at=timezone.now() - timedelta(minutes=1)
+        )
 
         response = self._confirm(client, csrf, reset_token, self.new_password)
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
@@ -1576,7 +1580,9 @@ class DoctorProfileApiTests(APITestCase):
         get_resp = self.client.get(self.me_profile_url)
         self.assertEqual(get_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(get_resp.json()["doctor"]["full_name"], "Dr. Sara Malik")
-        self.assertEqual(get_resp.json()["doctor"]["clinic_name"], "Lahore Retina Institute")
+        self.assertEqual(
+            get_resp.json()["doctor"]["clinic_name"], "Lahore Retina Institute"
+        )
         self.assertEqual(get_resp.json()["doctor"]["availability"], [])
 
         patch_resp = self.client.patch(
@@ -1656,7 +1662,9 @@ class DoctorProfileApiTests(APITestCase):
             password=self.password,
             role_code=RoleCode.CLINIC_ADMIN,
         )
-        other_clinic = Clinic.objects.create(admin_user=other_admin, name="Other Clinic")
+        other_clinic = Clinic.objects.create(
+            admin_user=other_admin, name="Other Clinic"
+        )
 
         self.client.force_authenticate(user=self.doctor_user)
         resp = self.client.patch(
@@ -1725,7 +1733,9 @@ class DoctorProfileApiTests(APITestCase):
     def test_doctor_profile_authorization_enforcement(self) -> None:
         anon_get = self.client.get(self.me_profile_url)
         self.assertEqual(anon_get.status_code, status.HTTP_401_UNAUTHORIZED)
-        anon_patch = self.client.patch(self.me_profile_url, {"city": "Lahore"}, format="json")
+        anon_patch = self.client.patch(
+            self.me_profile_url, {"city": "Lahore"}, format="json"
+        )
         self.assertEqual(anon_patch.status_code, status.HTTP_401_UNAUTHORIZED)
 
         for role_code in (
@@ -2120,11 +2130,23 @@ class ClinicDoctorCreateTests(APITestCase):
         self.client.force_authenticate(user=self.clinic_admin)
         invalid_payloads = [
             {"username": "doc_no_email", "full_name": "Dr. Missing Email"},
-            {"email": "not-an-email", "username": "doc_bad_email", "full_name": "Dr. Bad"},
+            {
+                "email": "not-an-email",
+                "username": "doc_bad_email",
+                "full_name": "Dr. Bad",
+            },
             {"email": "doc.nouser@retara.local", "full_name": "Dr. Missing User"},
-            {"email": "doc.blankuser@retara.local", "username": "   ", "full_name": "Dr. Blank"},
+            {
+                "email": "doc.blankuser@retara.local",
+                "username": "   ",
+                "full_name": "Dr. Blank",
+            },
             {"email": "doc.noname@retara.local", "username": "doc_noname"},
-            {"email": "doc.blankname@retara.local", "username": "doc_blankname", "full_name": "   "},
+            {
+                "email": "doc.blankname@retara.local",
+                "username": "doc_blankname",
+                "full_name": "   ",
+            },
             {
                 "email": "doc.negfee@retara.local",
                 "username": "doc_negfee",
@@ -2517,7 +2539,9 @@ class ClinicDoctorListTests(APITestCase):
 
         # Filter by q (name / email / specialty), specialty, and status while keeping clinic summary intact.
         by_query = self.client.get(f"{self.url}?q=bilal.pending")
-        self.assertEqual([item["id"] for item in by_query.json()["results"]], [doc_pending.id])
+        self.assertEqual(
+            [item["id"] for item in by_query.json()["results"]], [doc_pending.id]
+        )
         self.assertEqual(by_query.json()["summary"]["total_doctors"], 3)
 
         by_specialty = self.client.get(f"{self.url}?specialty=Retina%20Specialist")
@@ -2527,13 +2551,19 @@ class ClinicDoctorListTests(APITestCase):
         )
 
         by_pending = self.client.get(f"{self.url}?status=pending_password_change")
-        self.assertEqual([item["id"] for item in by_pending.json()["results"]], [doc_pending.id])
+        self.assertEqual(
+            [item["id"] for item in by_pending.json()["results"]], [doc_pending.id]
+        )
 
         by_active = self.client.get(f"{self.url}?status=active")
-        self.assertEqual([item["id"] for item in by_active.json()["results"]], [doc_ready.id])
+        self.assertEqual(
+            [item["id"] for item in by_active.json()["results"]], [doc_ready.id]
+        )
 
         by_inactive = self.client.get(f"{self.url}?status=inactive")
-        self.assertEqual([item["id"] for item in by_inactive.json()["results"]], [doc_inactive.id])
+        self.assertEqual(
+            [item["id"] for item in by_inactive.json()["results"]], [doc_inactive.id]
+        )
 
     def test_unauthenticated_and_non_clinic_admin_rejected_on_get(self) -> None:
         anon_resp = self.client.get(self.url)
@@ -2612,7 +2642,9 @@ class ClinicDoctorListTests(APITestCase):
                 username=f"paginated_doc_{idx:02d}",
                 email=f"paginated.{idx:02d}@retara.local",
                 full_name=f"Dr. Paginated {idx:02d}",
-                specialty="General Ophthalmology" if idx % 2 == 0 else "Glaucoma Specialist",
+                specialty=(
+                    "General Ophthalmology" if idx % 2 == 0 else "Glaucoma Specialist"
+                ),
                 must_change_password=idx < 3,
             )
 

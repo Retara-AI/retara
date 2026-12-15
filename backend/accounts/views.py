@@ -6,7 +6,7 @@ import secrets
 import string
 from collections.abc import Mapping
 from datetime import timedelta
-from typing import Any
+from typing import Any, Callable
 
 from django.conf import settings
 from django.contrib.auth import login as auth_login
@@ -15,6 +15,7 @@ from django.contrib.auth.hashers import check_password, make_password
 from django.core.mail import send_mail
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
+from django.db.models import Exists, OuterRef, Prefetch, Q
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -61,6 +62,7 @@ from .serializers import (
     SuperAdminAccountCreateSerializer,
     serialize_clinic_doctor,
     serialize_doctor_profile,
+    serialize_public_clinic,
     serialize_public_doctor,
     serialize_user,
 )
@@ -1057,6 +1059,28 @@ class DoctorMeProfileView(APIView):
         return self.patch(request)
 
 
+def _extract_directory_filters(request: Request) -> tuple[str, str, str, str]:
+    """Extract and trim common doctor/clinic directory search parameters."""
+    query = request.query_params.get("q", "").strip()
+    name = request.query_params.get("name", "").strip()
+    city = request.query_params.get("city", "").strip()
+    specialty = request.query_params.get("specialty", "").strip()
+    return query, name, city, specialty
+
+
+def _paginate_directory(
+    view: APIView,
+    request: Request,
+    queryset: Any,
+    serializer_fn: Callable[[Any], dict[str, Any]],
+) -> Response:
+    """Paginate an ordered directory queryset using DRF's default page size."""
+    paginator = PageNumberPagination()
+    page = paginator.paginate_queryset(queryset, request, view=view)
+    items = [serializer_fn(item) for item in page]
+    return paginator.get_paginated_response(items)
+
+
 class DoctorListView(APIView):
     """Authenticated active-only doctor directory with optional search filters."""
 
@@ -1066,14 +1090,19 @@ class DoctorListView(APIView):
         queryset = (
             Doctor.objects.select_related("user", "clinic")
             .prefetch_related("availability_slots")
-            .filter(is_active=True, user__is_active=True, clinic__is_active=True)
+            .filter(
+                is_active=True,
+                user__is_active=True,
+                clinic__is_active=True,
+                clinic__admin_user__is_active=True,
+            )
             .order_by("id")
         )
 
-        specialty = request.query_params.get("specialty", "").strip()
-        city = request.query_params.get("city", "").strip()
-        query = request.query_params.get("q", "").strip()
+        query, name, city, specialty = _extract_directory_filters(request)
 
+        if name:
+            queryset = queryset.filter(full_name__icontains=name)
         if specialty:
             queryset = queryset.filter(specialty__icontains=specialty)
         if city:
@@ -1086,7 +1115,49 @@ class DoctorListView(APIView):
                 | Q(clinic__name__icontains=query)
             )
 
-        paginator = PageNumberPagination()
-        page = paginator.paginate_queryset(queryset, request, view=self)
-        items = [serialize_public_doctor(doc) for doc in page]
-        return paginator.get_paginated_response(items)
+        return _paginate_directory(self, request, queryset, serialize_public_doctor)
+
+
+class ClinicListView(APIView):
+    """Authenticated active-only clinic directory with optional search filters."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request: Request) -> Response:
+        eligible_doctors_qs = Doctor.objects.filter(
+            is_active=True,
+            user__is_active=True,
+        ).order_by("id")
+        eligible_doctor_subquery = eligible_doctors_qs.filter(clinic_id=OuterRef("pk"))
+
+        queryset = (
+            Clinic.objects.filter(is_active=True, admin_user__is_active=True)
+            .prefetch_related(
+                Prefetch(
+                    "doctors",
+                    queryset=eligible_doctors_qs,
+                    to_attr="active_doctors",
+                )
+            )
+            .order_by("id")
+        )
+
+        query, name, city, specialty = _extract_directory_filters(request)
+
+        if name:
+            queryset = queryset.filter(name__icontains=name)
+        if city:
+            queryset = queryset.filter(city__icontains=city)
+        if specialty:
+            queryset = queryset.filter(
+                Exists(eligible_doctor_subquery.filter(specialty__icontains=specialty))
+            )
+        if query:
+            queryset = queryset.filter(
+                Q(name__icontains=query)
+                | Q(city__icontains=query)
+                | Q(address__icontains=query)
+                | Exists(eligible_doctor_subquery.filter(specialty__icontains=query))
+            )
+
+        return _paginate_directory(self, request, queryset, serialize_public_clinic)

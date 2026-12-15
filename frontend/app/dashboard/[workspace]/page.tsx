@@ -29,6 +29,9 @@ export default async function WorkspacePage({
   if (workspace === "doctor") {
     redirect("/doctor");
   }
+  if (workspace === "patient") {
+    redirect("/dashboard/patient/doctors");
+  }
   if (!WORKSPACE_SLUGS.has(workspace)) {
     notFound();
   }

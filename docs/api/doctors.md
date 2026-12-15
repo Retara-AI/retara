@@ -79,14 +79,20 @@ Allows an authenticated `doctor` user to view and update their profile (`full_na
 
 ---
 
-## 2. Active-Only Doctor Directory (`GET /api/doctors/`)
+## 2. Active-Only Doctor & Clinic Search (`GET /api/doctors/`, `GET /api/clinics/`)
 
-`GET /api/doctors/?specialty=&city=&q=&page=1`
+`GET /api/doctors/?q=&name=&city=&specialty=&page=1`
 
-Returns a paginated list of **only active** doctors (`doctor.is_active=True`, `user.is_active=True`, `clinic.is_active=True`), hiding inactive doctors and exposing only public directory fields (no email/username/password).
+`GET /api/clinics/?q=&name=&city=&specialty=&page=1`
+
+Returns a paginated list (`PAGE_SIZE = 10`) of **only active** doctors (`doctor.is_active=True`, `user.is_active=True`, `clinic.is_active=True`, `clinic.admin_user.is_active=True`) or clinics (`clinic.is_active=True`, `admin_user.is_active=True`), exposing only public ERD-backed directory fields.
 
 - **Auth**: Session cookie required (`401 not_authenticated` when anonymous).
 - **Query parameters**:
-  - `specialty`: case-insensitive substring filter on `specialty`.
+  - `q`: case-insensitive substring search (doctors: `full_name`, `specialty`, `city`, `clinic_name`; clinics: `name`, `city`, `address`, active doctors' `specialty`).
+  - `name`: case-insensitive substring filter on `full_name` (doctors) or `name` (clinics).
   - `city`: case-insensitive substring filter on `city`.
-  - `q`: case-insensitive substring filter across `full_name`, `specialty`, `city`, and `clinic_name`.
+  - `specialty`: case-insensitive substring filter on `specialty` (for clinics, matches via eligible active doctors without duplicate clinic rows).
+  - `page`: 1-based page number (`404` on invalid or out-of-range page).
+
+See [`docs/api/search.md`](search.md) for the complete `S1-20` / `S1-21` request/response specification, field types, and sample payloads.

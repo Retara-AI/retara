@@ -2052,3 +2052,528 @@ class SeedClinicsDoctorsCommandTests(APITestCase):
         self.assertEqual(seeded_clinic.description, "Custom local test description")
         self.assertEqual(Clinic.objects.count(), 8)
         self.assertEqual(Doctor.objects.count(), 21)
+
+
+class DoctorClinicSearchApiTests(APITestCase):
+    def setUp(self) -> None:
+        self.password = "Str0ng-Passw0rd!"
+        self.doctor_list_url = reverse("doctor-list")
+        self.clinic_list_url = reverse("clinic-list")
+
+        self.patient = User.objects.create_user(
+            username="s120_patient",
+            email="s120.patient@retara.local",
+            password=self.password,
+            full_name="Patient Tester",
+            role_code=RoleCode.PATIENT,
+            is_email_verified=True,
+        )
+
+        # Active clinic 1: Lahore, two matching Retina/Glaucoma doctors + inactive ones
+        self.clinic_lahore_admin = User.objects.create_user(
+            username="s120_cadmin_lahore",
+            email="cadmin.lahore@retara.local",
+            password=self.password,
+            role_code=RoleCode.CLINIC_ADMIN,
+            is_email_verified=True,
+        )
+        self.clinic_lahore = Clinic.objects.create(
+            admin_user=self.clinic_lahore_admin,
+            name="Lahore Vision Care Center",
+            city="Lahore",
+            address="42-B Jail Road, Lahore",
+            phone="+92-42-5551001",
+            contact_email="info@lahorevision.retara.local",
+            description="Retina and glaucoma care in Lahore.",
+            is_active=True,
+        )
+
+        # Active clinic 2: Karachi, two active doctors with "Retina" in specialty
+        self.clinic_karachi_admin = User.objects.create_user(
+            username="s120_cadmin_karachi",
+            email="cadmin.karachi@retara.local",
+            password=self.password,
+            role_code=RoleCode.CLINIC_ADMIN,
+            is_email_verified=True,
+        )
+        self.clinic_karachi = Clinic.objects.create(
+            admin_user=self.clinic_karachi_admin,
+            name="Clifton Eye & Retina Clinic",
+            city="Karachi",
+            address="Suite 14, Clifton, Karachi",
+            phone="+92-21-5551002",
+            contact_email="info@cliftoneye.retara.local",
+            description="Retinal diagnostics in Karachi.",
+            is_active=True,
+        )
+
+        # Active clinic 3: Islamabad, only an inactive doctor with Neuro-Ophthalmology
+        self.clinic_isb_admin = User.objects.create_user(
+            username="s120_cadmin_isb",
+            email="cadmin.isb@retara.local",
+            password=self.password,
+            role_code=RoleCode.CLINIC_ADMIN,
+            is_email_verified=True,
+        )
+        self.clinic_isb = Clinic.objects.create(
+            admin_user=self.clinic_isb_admin,
+            name="Islamabad Sight Clinic",
+            city="Islamabad",
+            address="F-8 Markaz, Islamabad",
+            phone="+92-51-5551003",
+            contact_email="info@isbsight.retara.local",
+            description="Eye care in Islamabad.",
+            is_active=True,
+        )
+
+        # Inactive clinic (is_active=False)
+        self.clinic_inactive_admin = User.objects.create_user(
+            username="s120_cadmin_inactive",
+            email="cadmin.inactive@retara.local",
+            password=self.password,
+            role_code=RoleCode.CLINIC_ADMIN,
+            is_email_verified=True,
+        )
+        self.clinic_inactive = Clinic.objects.create(
+            admin_user=self.clinic_inactive_admin,
+            name="Closed Legacy Eye Clinic",
+            city="Lahore",
+            address="Gulberg, Lahore",
+            phone="+92-42-5551999",
+            contact_email="closed@legacy.retara.local",
+            is_active=False,
+        )
+
+        # Active clinic whose admin_user is deactivated (is_active=False)
+        self.clinic_disabled_admin = User.objects.create_user(
+            username="s120_cadmin_disabled",
+            email="cadmin.disabled@retara.local",
+            password=self.password,
+            role_code=RoleCode.CLINIC_ADMIN,
+            is_active=False,
+            is_email_verified=True,
+        )
+        self.clinic_disabled_owner = Clinic.objects.create(
+            admin_user=self.clinic_disabled_admin,
+            name="Suspended Admin Eye Clinic",
+            city="Multan",
+            address="Abdali Road, Multan",
+            is_active=True,
+        )
+
+        # Active doctors
+        self.doc_ayesha = self._create_doctor(
+            username="s120_doc_ayesha",
+            full_name="Dr. Ayesha Raza",
+            clinic=self.clinic_lahore,
+            specialty="Vitreoretinal Surgery",
+            city="Lahore",
+            fee=Decimal("3000.00"),
+            experience_years=12,
+        )
+        self.doc_bilal = self._create_doctor(
+            username="s120_doc_bilal",
+            full_name="Dr. Bilal Siddiqui",
+            clinic=self.clinic_lahore,
+            specialty="Glaucoma",
+            city="Lahore",
+            fee=Decimal("2500.00"),
+            experience_years=9,
+        )
+        self.doc_hina = self._create_doctor(
+            username="s120_doc_hina",
+            full_name="Dr. Hina Qureshi",
+            clinic=self.clinic_karachi,
+            specialty="Medical Retina",
+            city="Karachi",
+            fee=Decimal("3200.00"),
+            experience_years=10,
+        )
+        self.doc_salman = self._create_doctor(
+            username="s120_doc_salman",
+            full_name="Dr. Salman Akhtar",
+            clinic=self.clinic_karachi,
+            specialty="Vitreoretinal Surgery",
+            city="Karachi",
+            fee=Decimal("3500.00"),
+            experience_years=14,
+        )
+
+        # Excluded doctors covering every inactive rule
+        self.doc_inactive_profile = self._create_doctor(
+            username="s120_doc_inactive_prof",
+            full_name="Dr. Hidden Profile",
+            clinic=self.clinic_isb,
+            specialty="Neuro-Ophthalmology",
+            city="Islamabad",
+            is_active=False,
+            user_is_active=True,
+        )
+        self.doc_inactive_user = self._create_doctor(
+            username="s120_doc_inactive_user",
+            full_name="Dr. Disabled Account",
+            clinic=self.clinic_isb,
+            specialty="Cornea & External Disease",
+            city="Islamabad",
+            is_active=True,
+            user_is_active=False,
+        )
+        self.doc_closed_clinic = self._create_doctor(
+            username="s120_doc_closed_clinic",
+            full_name="Dr. Closed Clinic",
+            clinic=self.clinic_inactive,
+            specialty="Cataract & Refractive Surgery",
+            city="Lahore",
+            is_active=True,
+            user_is_active=True,
+        )
+        self.doc_disabled_clinic_admin = self._create_doctor(
+            username="s120_doc_disabled_cadmin",
+            full_name="Dr. Disabled Clinic Admin",
+            clinic=self.clinic_disabled_owner,
+            specialty="General Ophthalmology",
+            city="Multan",
+            is_active=True,
+            user_is_active=True,
+        )
+
+    def _create_doctor(
+        self,
+        *,
+        username: str,
+        full_name: str,
+        clinic: Clinic,
+        specialty: str,
+        city: str,
+        fee: Decimal = Decimal("2000.00"),
+        experience_years: int = 5,
+        is_active: bool = True,
+        user_is_active: bool = True,
+    ) -> Doctor:
+        user = User.objects.create_user(
+            username=username,
+            email=f"{username}@retara.local",
+            password=self.password,
+            full_name=full_name,
+            role_code=RoleCode.DOCTOR,
+            created_by=clinic.admin_user,
+            is_active=user_is_active,
+            is_email_verified=True,
+        )
+        return Doctor.objects.create(
+            user=user,
+            clinic=clinic,
+            full_name=full_name,
+            specialty=specialty,
+            city=city,
+            consultation_fee=fee,
+            license_number=f"PMDC-{username}",
+            experience_years=experience_years,
+            bio=f"Bio for {full_name}",
+            is_active=is_active,
+        )
+
+    def test_authentication_and_role_permissions(self) -> None:
+        self.assertEqual(
+            self.client.get(self.doctor_list_url).status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
+        self.assertEqual(
+            self.client.get(self.clinic_list_url).status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
+
+        self.client.force_authenticate(user=self.patient)
+        self.assertEqual(
+            self.client.get(self.doctor_list_url).status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            self.client.get(self.clinic_list_url).status_code,
+            status.HTTP_200_OK,
+        )
+
+        other_role_user = User.objects.create_user(
+            username="s120_pharmacy_viewer",
+            email="s120.pharmacy@retara.local",
+            password=self.password,
+            role_code=RoleCode.PHARMACY_USER,
+            is_email_verified=True,
+        )
+        self.client.force_authenticate(user=other_role_user)
+        self.assertEqual(
+            self.client.get(self.doctor_list_url).status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            self.client.get(self.clinic_list_url).status_code,
+            status.HTTP_200_OK,
+        )
+
+    def test_doctor_search_filters_active_only_and_public_fields(self) -> None:
+        self.client.force_authenticate(user=self.patient)
+
+        with self.assertNumQueries(3):
+            all_resp = self.client.get(self.doctor_list_url)
+        self.assertEqual(all_resp.status_code, status.HTTP_200_OK)
+        payload = all_resp.json()
+        self.assertEqual(payload["count"], 4)
+        self.assertEqual(
+            [item["id"] for item in payload["results"]],
+            [
+                self.doc_ayesha.id,
+                self.doc_bilal.id,
+                self.doc_hina.id,
+                self.doc_salman.id,
+            ],
+        )
+
+        returned_names = {item["full_name"] for item in payload["results"]}
+        self.assertNotIn("Dr. Hidden Profile", returned_names)
+        self.assertNotIn("Dr. Disabled Account", returned_names)
+        self.assertNotIn("Dr. Closed Clinic", returned_names)
+        self.assertNotIn("Dr. Disabled Clinic Admin", returned_names)
+
+        # Public field validation: no private/internal attributes exposed
+        sample = payload["results"][0]
+        self.assertEqual(
+            set(sample.keys()),
+            {
+                "id",
+                "full_name",
+                "clinic_id",
+                "clinic_name",
+                "specialty",
+                "city",
+                "consultation_fee",
+                "fee",
+                "experience_years",
+                "bio",
+                "availability",
+                "is_active",
+            },
+        )
+        for forbidden_key in (
+            "email",
+            "username",
+            "password",
+            "user_id",
+            "license_number",
+            "failed_login_attempts",
+            "locked_until",
+        ):
+            self.assertNotIn(forbidden_key, sample)
+
+        # Name search via ?name= and ?q= (case-insensitive partial)
+        by_name = self.client.get(f"{self.doctor_list_url}?name=aYeShA")
+        self.assertEqual(by_name.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [item["full_name"] for item in by_name.json()["results"]],
+            ["Dr. Ayesha Raza"],
+        )
+
+        by_q_clinic = self.client.get(f"{self.doctor_list_url}?q=clifton")
+        self.assertEqual(
+            [item["full_name"] for item in by_q_clinic.json()["results"]],
+            ["Dr. Hina Qureshi", "Dr. Salman Akhtar"],
+        )
+
+        # City + specialty + name combined filters
+        combined = self.client.get(
+            f"{self.doctor_list_url}?city=kArA&specialty=rEtInA&name=salman"
+        )
+        self.assertEqual(combined.status_code, status.HTTP_200_OK)
+        self.assertEqual(combined.json()["count"], 1)
+        self.assertEqual(
+            combined.json()["results"][0]["full_name"],
+            "Dr. Salman Akhtar",
+        )
+
+        # Empty results
+        empty = self.client.get(f"{self.doctor_list_url}?city=Quetta")
+        self.assertEqual(empty.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            empty.json(),
+            {"count": 0, "next": None, "previous": None, "results": []},
+        )
+
+    def test_clinic_search_filters_active_only_deduplication_and_public_fields(self) -> None:
+        self.client.force_authenticate(user=self.patient)
+
+        with self.assertNumQueries(3):
+            all_resp = self.client.get(self.clinic_list_url)
+        self.assertEqual(all_resp.status_code, status.HTTP_200_OK)
+        payload = all_resp.json()
+        self.assertEqual(payload["count"], 3)
+        self.assertEqual(
+            [item["id"] for item in payload["results"]],
+            [
+                self.clinic_lahore.id,
+                self.clinic_karachi.id,
+                self.clinic_isb.id,
+            ],
+        )
+
+        returned_names = {item["name"] for item in payload["results"]}
+        self.assertNotIn("Closed Legacy Eye Clinic", returned_names)
+        self.assertNotIn("Suspended Admin Eye Clinic", returned_names)
+
+        # Public field validation
+        lahore_item = payload["results"][0]
+        self.assertEqual(
+            set(lahore_item.keys()),
+            {
+                "id",
+                "name",
+                "city",
+                "address",
+                "phone",
+                "contact_email",
+                "description",
+                "specialties",
+                "doctor_count",
+                "is_active",
+            },
+        )
+        self.assertEqual(
+            lahore_item["specialties"],
+            ["Glaucoma", "Vitreoretinal Surgery"],
+        )
+        self.assertEqual(lahore_item["doctor_count"], 2)
+        for forbidden_key in (
+            "admin_user",
+            "admin_user_id",
+            "password",
+            "username",
+            "profile_completed_at",
+            "created_at",
+            "updated_at",
+        ):
+            self.assertNotIn(forbidden_key, lahore_item)
+
+        # Clinic name search (case-insensitive partial)
+        by_name = self.client.get(f"{self.clinic_list_url}?name=vIsIoN")
+        self.assertEqual(
+            [item["name"] for item in by_name.json()["results"]],
+            ["Lahore Vision Care Center"],
+        )
+
+        # Clinic city filter
+        by_city = self.client.get(f"{self.clinic_list_url}?city=kArAcHi")
+        self.assertEqual(
+            [item["name"] for item in by_city.json()["results"]],
+            ["Clifton Eye & Retina Clinic"],
+        )
+
+        # Specialty filter: Karachi has TWO active doctors matching "retina" -> must return clinic once
+        by_specialty_retina = self.client.get(f"{self.clinic_list_url}?specialty=rEtInA")
+        self.assertEqual(by_specialty_retina.status_code, status.HTTP_200_OK)
+        self.assertEqual(by_specialty_retina.json()["count"], 2)
+        self.assertEqual(
+            [item["name"] for item in by_specialty_retina.json()["results"]],
+            ["Lahore Vision Care Center", "Clifton Eye & Retina Clinic"],
+        )
+
+        # Combined filters (city + specialty + name)
+        combined = self.client.get(
+            f"{self.clinic_list_url}?name=clifton&city=karachi&specialty=retina"
+        )
+        self.assertEqual(combined.json()["count"], 1)
+        self.assertEqual(
+            combined.json()["results"][0]["name"],
+            "Clifton Eye & Retina Clinic",
+        )
+
+        # Inactive doctors must NOT qualify a clinic under specialty or q search
+        inactive_prof_specialty = self.client.get(
+            f"{self.clinic_list_url}?specialty=Neuro-Ophthalmology"
+        )
+        self.assertEqual(inactive_prof_specialty.json()["count"], 0)
+        self.assertEqual(inactive_prof_specialty.json()["results"], [])
+
+        inactive_user_specialty = self.client.get(
+            f"{self.clinic_list_url}?specialty=Cornea"
+        )
+        self.assertEqual(inactive_user_specialty.json()["count"], 0)
+
+        # Islamabad clinic only has inactive doctors, so doctor_count=0 and specialties=[]
+        isb_item = payload["results"][2]
+        self.assertEqual(isb_item["name"], "Islamabad Sight Clinic")
+        self.assertEqual(isb_item["specialties"], [])
+        self.assertEqual(isb_item["doctor_count"], 0)
+
+        # Generic q matches clinic name, city, address, or active doctor specialty
+        by_q_specialty = self.client.get(f"{self.clinic_list_url}?q=glaucoma")
+        self.assertEqual(
+            [item["name"] for item in by_q_specialty.json()["results"]],
+            ["Lahore Vision Care Center"],
+        )
+        by_q_inactive_specialty = self.client.get(f"{self.clinic_list_url}?q=Neuro")
+        self.assertEqual(by_q_inactive_specialty.json()["count"], 0)
+
+    def test_pagination_stable_ordering_and_invalid_pages_for_doctors_and_clinics(self) -> None:
+        # Add 11 more active clinics and 11 more active doctors -> 14 active clinics, 15 active doctors
+        for idx in range(1, 12):
+            admin = User.objects.create_user(
+                username=f"s120_extra_cadmin_{idx}",
+                email=f"extra.cadmin.{idx}@retara.local",
+                password=self.password,
+                role_code=RoleCode.CLINIC_ADMIN,
+                is_email_verified=True,
+            )
+            clinic = Clinic.objects.create(
+                admin_user=admin,
+                name=f"Extra Eye Clinic {idx:02d}",
+                city="Rawalpindi",
+                address=f"Street {idx}, Rawalpindi",
+                is_active=True,
+            )
+            self._create_doctor(
+                username=f"s120_extra_doc_{idx}",
+                full_name=f"Dr. Extra {idx:02d}",
+                clinic=clinic,
+                specialty="General Ophthalmology",
+                city="Rawalpindi",
+            )
+
+        self.client.force_authenticate(user=self.patient)
+
+        for url, expected_total, expected_page2_count in (
+            (self.doctor_list_url, 15, 5),
+            (self.clinic_list_url, 14, 4),
+        ):
+            with self.subTest(url=url):
+                p1 = self.client.get(url)
+                self.assertEqual(p1.status_code, status.HTTP_200_OK)
+                p1_json = p1.json()
+                self.assertEqual(p1_json["count"], expected_total)
+                self.assertIsNotNone(p1_json["next"])
+                self.assertIsNone(p1_json["previous"])
+                self.assertEqual(len(p1_json["results"]), 10)
+
+                p2 = self.client.get(f"{url}?page=2")
+                self.assertEqual(p2.status_code, status.HTTP_200_OK)
+                p2_json = p2.json()
+                self.assertEqual(p2_json["count"], expected_total)
+                self.assertIsNone(p2_json["next"])
+                self.assertIsNotNone(p2_json["previous"])
+                self.assertEqual(len(p2_json["results"]), expected_page2_count)
+
+                p1_ids = [item["id"] for item in p1_json["results"]]
+                p2_ids = [item["id"] for item in p2_json["results"]]
+                self.assertEqual(p1_ids, sorted(p1_ids))
+                self.assertEqual(p2_ids, sorted(p2_ids))
+                self.assertTrue(set(p1_ids).isdisjoint(set(p2_ids)))
+                self.assertLess(max(p1_ids), min(p2_ids))
+
+                # Stable ordering across repeated requests
+                p1_repeat = self.client.get(f"{url}?page=1").json()
+                self.assertEqual(
+                    [item["id"] for item in p1_repeat["results"]],
+                    p1_ids,
+                )
+
+                # Invalid page parameters
+                for invalid_page in ("0", "-1", "abc", "99"):
+                    invalid_resp = self.client.get(f"{url}?page={invalid_page}")
+                    self.assertEqual(invalid_resp.status_code, status.HTTP_404_NOT_FOUND)

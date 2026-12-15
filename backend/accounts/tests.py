@@ -238,7 +238,9 @@ class OrganizationAndDoctorModelTests(APITestCase):
         with self.assertRaises(ValidationError):
             Pharmacy.objects.create(user=self.patient_user, name="Bad Pharmacy 2")
 
-        clinic = Clinic.objects.create(admin_user=self.clinic_admin, name="Valid Clinic")
+        clinic = Clinic.objects.create(
+            admin_user=self.clinic_admin, name="Valid Clinic"
+        )
         invalid_doctor = Doctor(user=self.patient_user, clinic=clinic)
         with self.assertRaises(ValidationError) as doc_err:
             invalid_doctor.full_clean()
@@ -729,7 +731,9 @@ class RegistrationApiTests(APITestCase):
 
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(resp.json()["code"], "email_taken")
-        self.assertEqual(User.objects.filter(email__iexact="new.patient@retara.local").count(), 1)
+        self.assertEqual(
+            User.objects.filter(email__iexact="new.patient@retara.local").count(), 1
+        )
 
     def test_register_rejects_weak_password(self) -> None:
         resp = self.client.post(
@@ -1095,9 +1099,9 @@ class PasswordResetTests(APITestCase):
         self._request_reset(client, csrf, self.user.email)
         reset_token = self._emailed_token()
 
-        EmailToken.objects.filter(
-            purpose=EmailToken.Purpose.PASSWORD_RESET
-        ).update(expires_at=timezone.now() - timedelta(minutes=1))
+        EmailToken.objects.filter(purpose=EmailToken.Purpose.PASSWORD_RESET).update(
+            expires_at=timezone.now() - timedelta(minutes=1)
+        )
 
         response = self._confirm(client, csrf, reset_token, self.new_password)
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
@@ -1576,7 +1580,9 @@ class DoctorProfileApiTests(APITestCase):
         get_resp = self.client.get(self.me_profile_url)
         self.assertEqual(get_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(get_resp.json()["doctor"]["full_name"], "Dr. Sara Malik")
-        self.assertEqual(get_resp.json()["doctor"]["clinic_name"], "Lahore Retina Institute")
+        self.assertEqual(
+            get_resp.json()["doctor"]["clinic_name"], "Lahore Retina Institute"
+        )
         self.assertEqual(get_resp.json()["doctor"]["availability"], [])
 
         patch_resp = self.client.patch(
@@ -1656,7 +1662,9 @@ class DoctorProfileApiTests(APITestCase):
             password=self.password,
             role_code=RoleCode.CLINIC_ADMIN,
         )
-        other_clinic = Clinic.objects.create(admin_user=other_admin, name="Other Clinic")
+        other_clinic = Clinic.objects.create(
+            admin_user=other_admin, name="Other Clinic"
+        )
 
         self.client.force_authenticate(user=self.doctor_user)
         resp = self.client.patch(
@@ -1725,7 +1733,9 @@ class DoctorProfileApiTests(APITestCase):
     def test_doctor_profile_authorization_enforcement(self) -> None:
         anon_get = self.client.get(self.me_profile_url)
         self.assertEqual(anon_get.status_code, status.HTTP_401_UNAUTHORIZED)
-        anon_patch = self.client.patch(self.me_profile_url, {"city": "Lahore"}, format="json")
+        anon_patch = self.client.patch(
+            self.me_profile_url, {"city": "Lahore"}, format="json"
+        )
         self.assertEqual(anon_patch.status_code, status.HTTP_401_UNAUTHORIZED)
 
         for role_code in (
@@ -1867,3 +1877,790 @@ class DoctorProfileApiTests(APITestCase):
         reload_resp = client.get(self.me_profile_url)
         self.assertEqual(reload_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(len(reload_resp.json()["doctor"]["availability"]), 1)
+
+
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class ClinicDoctorCreateTests(APITestCase):
+    url = reverse("clinic-doctor-create")
+
+    def setUp(self) -> None:
+        cache.clear()
+        mail.outbox.clear()
+        self.password = "Str0ng-Passw0rd!"
+        self.clinic_admin = User.objects.create_user(
+            username="clinic_admin_actor",
+            email="clinic.actor@retara.local",
+            password=self.password,
+            full_name="Clinic Admin One",
+            role_code=RoleCode.CLINIC_ADMIN,
+            is_email_verified=True,
+        )
+        self.clinic = Clinic.objects.create(
+            admin_user=self.clinic_admin,
+            name="Lahore Retina Centre",
+            city="Lahore",
+            is_active=True,
+        )
+        self.other_clinic_admin = User.objects.create_user(
+            username="other_clinic_actor",
+            email="other.clinic.actor@retara.local",
+            password=self.password,
+            full_name="Other Clinic Admin",
+            role_code=RoleCode.CLINIC_ADMIN,
+            is_email_verified=True,
+        )
+        self.other_clinic = Clinic.objects.create(
+            admin_user=self.other_clinic_admin,
+            name="Karachi Eye Clinic",
+            city="Karachi",
+            is_active=True,
+        )
+
+    def _logged_in_clinic_admin_client(
+        self, actor: User | None = None
+    ) -> tuple[APIClient, str]:
+        target = actor or self.clinic_admin
+        client = APIClient(enforce_csrf_checks=True)
+        csrf_resp = client.get(reverse("auth-csrf"))
+        self.assertEqual(csrf_resp.status_code, status.HTTP_204_NO_CONTENT)
+        csrf_token = client.cookies["csrftoken"].value
+        login_resp = client.post(
+            reverse("auth-login"),
+            {"identifier": target.username, "password": self.password},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf_token,
+        )
+        self.assertEqual(login_resp.status_code, status.HTTP_200_OK)
+        return client, client.cookies["csrftoken"].value
+
+    def _extract_temp_password(self, body: str) -> str:
+        for line in body.splitlines():
+            if line.startswith("Temporary password: "):
+                return line.split("Temporary password: ", 1)[1].strip()
+        self.fail("Temporary password line missing from credential email.")
+
+    def test_clinic_admin_creates_doctor_assigns_role_clinic_and_emails_credentials(
+        self,
+    ) -> None:
+        from .serializers import check_password_strength
+
+        client, csrf = self._logged_in_clinic_admin_client()
+        resp = client.post(
+            self.url,
+            {
+                "email": "  Dr.Ayesha.Malik@Retara.Local  ",
+                "username": "  dr_ayesha_malik  ",
+                "full_name": "  Dr. Ayesha Malik  ",
+                "specialty": "  Vitreoretinal Surgery  ",
+                "city": "  Lahore  ",
+                "consultation_fee": "2500.00",
+                "license_number": "  PMDC-77889  ",
+                "experience_years": 7,
+                "bio": "  Retina specialist.  ",
+                "role": RoleCode.SUPER_ADMIN,
+            },
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        body = resp.json()
+        self.assertEqual(body["code"], "account_created")
+        self.assertEqual(body["user"]["username"], "dr_ayesha_malik")
+        self.assertEqual(body["user"]["email"], "dr.ayesha.malik@retara.local")
+        self.assertEqual(body["user"]["full_name"], "Dr. Ayesha Malik")
+        self.assertEqual(body["user"]["role"], RoleCode.DOCTOR)
+        self.assertTrue(body["user"]["must_change_password"])
+        self.assertNotIn("password", body["user"])
+
+        self.assertEqual(body["doctor"]["clinic_id"], self.clinic.id)
+        self.assertEqual(body["doctor"]["clinic_name"], "Lahore Retina Centre")
+        self.assertEqual(body["doctor"]["full_name"], "Dr. Ayesha Malik")
+        self.assertEqual(body["doctor"]["specialty"], "Vitreoretinal Surgery")
+        self.assertEqual(body["doctor"]["city"], "Lahore")
+        self.assertEqual(body["doctor"]["consultation_fee"], "2500.00")
+        self.assertEqual(body["doctor"]["license_number"], "PMDC-77889")
+        self.assertEqual(body["doctor"]["experience_years"], 7)
+        self.assertEqual(body["doctor"]["bio"], "Retina specialist.")
+        self.assertTrue(body["doctor"]["is_active"])
+        self.assertNotIn("password", body["doctor"])
+
+        created_user = User.objects.get(email="dr.ayesha.malik@retara.local")
+        self.assertEqual(created_user.role.code, RoleCode.DOCTOR)
+        self.assertEqual(created_user.created_by_id, self.clinic_admin.id)
+        self.assertTrue(created_user.is_active)
+        self.assertTrue(created_user.is_email_verified)
+        self.assertTrue(created_user.must_change_password)
+
+        doctor = Doctor.objects.get(user=created_user)
+        self.assertEqual(doctor.id, body["doctor"]["id"])
+        self.assertEqual(doctor.clinic_id, self.clinic.id)
+        self.assertEqual(doctor.full_name, "Dr. Ayesha Malik")
+        self.assertTrue(doctor.is_active)
+
+        self.assertEqual(len(mail.outbox), 1)
+        email_msg = mail.outbox[0]
+        self.assertEqual(email_msg.to, ["dr.ayesha.malik@retara.local"])
+        self.assertIn("Doctor", email_msg.body)
+        self.assertIn("Lahore Retina Centre", email_msg.body)
+        self.assertIn("Username: dr_ayesha_malik", email_msg.body)
+        self.assertIn("Email: dr.ayesha.malik@retara.local", email_msg.body)
+        self.assertIn("/login", email_msg.body)
+
+        temp_password = self._extract_temp_password(email_msg.body)
+        check_password_strength(temp_password)
+        self.assertTrue(created_user.check_password(temp_password))
+        self.assertNotIn(temp_password, resp.content.decode("utf-8"))
+
+        # Verify the provisioned doctor can sign in and is gated by must_change_password.
+        doc_client = APIClient(enforce_csrf_checks=True)
+        doc_client.get(reverse("auth-csrf"))
+        login_resp = doc_client.post(
+            reverse("auth-login"),
+            {"identifier": "dr_ayesha_malik", "password": temp_password},
+            format="json",
+            HTTP_X_CSRFTOKEN=doc_client.cookies["csrftoken"].value,
+        )
+        self.assertEqual(login_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(login_resp.json()["user"]["role"], RoleCode.DOCTOR)
+        self.assertTrue(login_resp.json()["user"]["must_change_password"])
+
+        me_resp = doc_client.get(reverse("auth-me"))
+        self.assertEqual(me_resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(me_resp.json()["user"]["must_change_password"])
+
+        audit_entry = AuditLog.objects.get(
+            action=AuditLog.Action.ACCOUNT_CREATED,
+            entity_type="user",
+            entity_id=created_user.id,
+        )
+        self.assertEqual(audit_entry.actor_user_id, self.clinic_admin.id)
+        self.assertEqual(audit_entry.ip_address, "127.0.0.1")
+        self.assertEqual(
+            audit_entry.changes,
+            {
+                "username": "dr_ayesha_malik",
+                "email": "dr.ayesha.malik@retara.local",
+                "role": RoleCode.DOCTOR,
+                "organization_type": "clinic",
+                "organization_id": self.clinic.id,
+                "organization_name": "Lahore Retina Centre",
+                "doctor_id": doctor.id,
+                "must_change_password": True,
+            },
+        )
+        self.assertNotIn(temp_password, repr(audit_entry.changes))
+        self.assertNotIn("password", audit_entry.changes)
+
+    def test_clinic_admin_creates_doctor_with_required_fields_only(self) -> None:
+        client, csrf = self._logged_in_clinic_admin_client()
+        resp = client.post(
+            self.url,
+            {
+                "email": "dr.bilal@retara.local",
+                "username": "dr_bilal",
+                "full_name": "Dr. Bilal Ahmed",
+            },
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        body = resp.json()
+        self.assertEqual(body["user"]["role"], RoleCode.DOCTOR)
+        self.assertTrue(body["user"]["must_change_password"])
+        self.assertEqual(body["doctor"]["clinic_id"], self.clinic.id)
+        self.assertEqual(body["doctor"]["specialty"], "")
+        self.assertIsNone(body["doctor"]["consultation_fee"])
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_duplicate_email_case_insensitive_rejected_without_orphans(self) -> None:
+        User.objects.create_user(
+            username="existing_doc_email",
+            email="taken.doc@retara.local",
+            password=self.password,
+            role_code=RoleCode.PATIENT,
+        )
+        self.client.force_authenticate(user=self.clinic_admin)
+
+        resp = self.client.post(
+            self.url,
+            {
+                "email": "TAKEN.Doc@Retara.Local",
+                "username": "fresh_doc_username",
+                "full_name": "Dr. Duplicate Email",
+            },
+            format="json",
+        )
+
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.json()["code"], "email_taken")
+        self.assertFalse(User.objects.filter(username="fresh_doc_username").exists())
+        self.assertEqual(Doctor.objects.count(), 0)
+        self.assertEqual(AuditLog.objects.count(), 0)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_duplicate_username_rejected_without_orphans(self) -> None:
+        User.objects.create_user(
+            username="taken_doc_username",
+            email="other.taken@retara.local",
+            password=self.password,
+            role_code=RoleCode.DOCTOR,
+        )
+        self.client.force_authenticate(user=self.clinic_admin)
+
+        resp = self.client.post(
+            self.url,
+            {
+                "email": "fresh.doc@retara.local",
+                "username": "  taken_doc_username  ",
+                "full_name": "Dr. Duplicate Username",
+            },
+            format="json",
+        )
+
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.json()["code"], "username_taken")
+        self.assertFalse(User.objects.filter(email="fresh.doc@retara.local").exists())
+        self.assertEqual(Doctor.objects.count(), 0)
+        self.assertEqual(AuditLog.objects.count(), 0)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_invalid_inputs_rejected_with_validation_error(self) -> None:
+        self.client.force_authenticate(user=self.clinic_admin)
+        invalid_payloads = [
+            {"username": "doc_no_email", "full_name": "Dr. Missing Email"},
+            {
+                "email": "not-an-email",
+                "username": "doc_bad_email",
+                "full_name": "Dr. Bad",
+            },
+            {"email": "doc.nouser@retara.local", "full_name": "Dr. Missing User"},
+            {
+                "email": "doc.blankuser@retara.local",
+                "username": "   ",
+                "full_name": "Dr. Blank",
+            },
+            {"email": "doc.noname@retara.local", "username": "doc_noname"},
+            {
+                "email": "doc.blankname@retara.local",
+                "username": "doc_blankname",
+                "full_name": "   ",
+            },
+            {
+                "email": "doc.negfee@retara.local",
+                "username": "doc_negfee",
+                "full_name": "Dr. Neg Fee",
+                "consultation_fee": "-5.00",
+            },
+            {
+                "email": "doc.badexp@retara.local",
+                "username": "doc_badexp",
+                "full_name": "Dr. Bad Exp",
+                "experience_years": 99,
+            },
+        ]
+        for idx, payload in enumerate(invalid_payloads):
+            with self.subTest(case=idx):
+                resp = self.client.post(self.url, payload, format="json")
+                self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertEqual(resp.json()["code"], "validation_error")
+
+        self.assertEqual(Doctor.objects.count(), 0)
+        self.assertEqual(AuditLog.objects.count(), 0)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_unauthenticated_and_missing_csrf_rejected(self) -> None:
+        anon_resp = self.client.post(
+            self.url,
+            {
+                "email": "anon.doc@retara.local",
+                "username": "anon_doc",
+                "full_name": "Dr. Anonymous",
+            },
+            format="json",
+        )
+        self.assertEqual(anon_resp.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(anon_resp.json()["code"], "not_authenticated")
+
+        # Missing CSRF token with an authenticated session is rejected with 403.
+        csrf_client, csrf = self._logged_in_clinic_admin_client()
+        no_csrf_resp = csrf_client.post(
+            self.url,
+            {
+                "email": "nocsrf.doc@retara.local",
+                "username": "nocsrf_doc",
+                "full_name": "Dr. No CSRF",
+            },
+            format="json",
+        )
+        self.assertEqual(no_csrf_resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(no_csrf_resp.json()["code"], "forbidden")
+        self.assertEqual(Doctor.objects.count(), 0)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_non_clinic_admin_roles_rejected_with_403(self) -> None:
+        forbidden_roles = (
+            RoleCode.SUPER_ADMIN,
+            RoleCode.DOCTOR,
+            RoleCode.PHARMACY_USER,
+            RoleCode.PATIENT,
+        )
+        for role_code in forbidden_roles:
+            with self.subTest(role=role_code):
+                actor = User.objects.create_user(
+                    username=f"non_ca_{role_code}",
+                    email=f"non.ca.{role_code}@retara.local",
+                    password=self.password,
+                    role_code=role_code,
+                    is_email_verified=True,
+                )
+                self.client.force_authenticate(user=actor)
+                resp = self.client.post(
+                    self.url,
+                    {
+                        "email": f"target.doc.{role_code}@retara.local",
+                        "username": f"target_doc_{role_code}",
+                        "full_name": "Dr. Unauthorized",
+                    },
+                    format="json",
+                )
+                self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+                self.assertEqual(resp.json()["code"], "forbidden")
+                self.assertFalse(
+                    User.objects.filter(username=f"target_doc_{role_code}").exists()
+                )
+        self.assertEqual(Doctor.objects.count(), 0)
+        self.assertEqual(AuditLog.objects.count(), 0)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_cross_clinic_override_rejected_and_missing_or_inactive_clinic_blocked(
+        self,
+    ) -> None:
+        self.client.force_authenticate(user=self.clinic_admin)
+
+        for bad_override in (
+            {"clinic_id": self.other_clinic.id},
+            {"clinic": self.other_clinic.id},
+            {"clinic_id": str(self.other_clinic.id)},
+            {"clinic_id": True},
+            {"clinic_id": False},
+            {"clinic": True},
+            {"clinic_id": self.clinic.id + 0.5},
+            {"clinic_id": float(self.clinic.id)},
+            {"clinic": self.clinic.id + 0.25},
+            {"clinic_id": f"{self.clinic.id}.5"},
+            {"clinic_id": f"{self.clinic.id}.0"},
+            {"clinic_id": "invalid-id"},
+            {"clinic_id": "   "},
+            {"clinic_id": "1e0"},
+            {"clinic_id": "²"},
+            {"clinic_id": [self.clinic.id]},
+            {"clinic": {"id": self.clinic.id}},
+        ):
+            with self.subTest(override=bad_override):
+                payload = {
+                    "email": "cross.clinic.doc@retara.local",
+                    "username": "cross_clinic_doc",
+                    "full_name": "Dr. Cross Clinic",
+                    **bad_override,
+                }
+                resp = self.client.post(self.url, payload, format="json")
+                self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+                self.assertEqual(resp.json()["code"], "forbidden")
+
+        self.assertEqual(Doctor.objects.count(), 0)
+        self.assertFalse(User.objects.filter(username="cross_clinic_doc").exists())
+
+        # Matching own clinic_id is allowed and stays bound to own clinic.
+        own_resp = self.client.post(
+            self.url,
+            {
+                "email": "own.clinic.doc@retara.local",
+                "username": "own_clinic_doc",
+                "full_name": "Dr. Own Clinic",
+                "clinic_id": self.clinic.id,
+            },
+            format="json",
+        )
+        self.assertEqual(own_resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(own_resp.json()["doctor"]["clinic_id"], self.clinic.id)
+
+        own_str_resp = self.client.post(
+            self.url,
+            {
+                "email": "own.clinic.str.doc@retara.local",
+                "username": "own_clinic_str_doc",
+                "full_name": "Dr. Own Clinic String",
+                "clinic": str(self.clinic.id),
+            },
+            format="json",
+        )
+        self.assertEqual(own_str_resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(own_str_resp.json()["doctor"]["clinic_id"], self.clinic.id)
+
+        # Clinic admin without a Clinic row is rejected.
+        homeless_admin = User.objects.create_user(
+            username="homeless_clinic_admin",
+            email="homeless.admin@retara.local",
+            password=self.password,
+            role_code=RoleCode.CLINIC_ADMIN,
+            is_email_verified=True,
+        )
+        self.client.force_authenticate(user=homeless_admin)
+        homeless_resp = self.client.post(
+            self.url,
+            {
+                "email": "homeless.doc@retara.local",
+                "username": "homeless_doc",
+                "full_name": "Dr. Homeless",
+            },
+            format="json",
+        )
+        self.assertEqual(homeless_resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(homeless_resp.json()["code"], "clinic_not_found")
+
+        # Inactive clinic cannot provision doctors.
+        self.other_clinic.is_active = False
+        self.other_clinic.save(update_fields=["is_active", "updated_at"])
+        self.client.force_authenticate(user=self.other_clinic_admin)
+        inactive_resp = self.client.post(
+            self.url,
+            {
+                "email": "inactive.clinic.doc@retara.local",
+                "username": "inactive_clinic_doc",
+                "full_name": "Dr. Inactive Clinic",
+            },
+            format="json",
+        )
+        self.assertEqual(inactive_resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(inactive_resp.json()["code"], "forbidden")
+
+    def test_email_dispatch_failure_rolls_back_user_doctor_and_audit_log(self) -> None:
+        self.client.force_authenticate(user=self.clinic_admin)
+        initial_user_count = User.objects.count()
+
+        with patch("accounts.views.send_mail", side_effect=RuntimeError("SMTP down")):
+            resp = self.client.post(
+                self.url,
+                {
+                    "email": "rollback.doc@retara.local",
+                    "username": "rollback_doc",
+                    "full_name": "Dr. Rollback",
+                },
+                format="json",
+            )
+
+        self.assertEqual(resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(resp.json()["code"], "email_delivery_failed")
+        self.assertEqual(User.objects.count(), initial_user_count)
+        self.assertEqual(Doctor.objects.count(), 0)
+        self.assertEqual(AuditLog.objects.count(), 0)
+
+
+class ClinicDoctorListTests(APITestCase):
+    url = reverse("clinic-doctor-create")
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.password = "Str0ng-Passw0rd!"
+        self.clinic_admin = User.objects.create_user(
+            username="list_clinic_admin",
+            email="list.clinic@retara.local",
+            password=self.password,
+            full_name="List Clinic Admin",
+            role_code=RoleCode.CLINIC_ADMIN,
+            is_email_verified=True,
+        )
+        self.clinic = Clinic.objects.create(
+            admin_user=self.clinic_admin,
+            name="Lahore Retina Centre",
+            city="Lahore",
+            is_active=True,
+        )
+        self.other_admin = User.objects.create_user(
+            username="other_list_admin",
+            email="other.list@retara.local",
+            password=self.password,
+            full_name="Other List Admin",
+            role_code=RoleCode.CLINIC_ADMIN,
+            is_email_verified=True,
+        )
+        self.other_clinic = Clinic.objects.create(
+            admin_user=self.other_admin,
+            name="Karachi Eye Clinic",
+            city="Karachi",
+            is_active=True,
+        )
+
+    def _create_doctor(
+        self,
+        *,
+        clinic: Clinic,
+        username: str,
+        email: str,
+        full_name: str,
+        specialty: str = "",
+        license_number: str = "",
+        doctor_active: bool = True,
+        user_active: bool = True,
+        must_change_password: bool = False,
+    ) -> Doctor:
+        user = User.objects.create_user(
+            username=username,
+            email=email,
+            password=self.password,
+            full_name=full_name,
+            role_code=RoleCode.DOCTOR,
+            is_active=user_active,
+            is_email_verified=True,
+            must_change_password=must_change_password,
+        )
+        return Doctor.objects.create(
+            user=user,
+            clinic=clinic,
+            full_name=full_name,
+            specialty=specialty,
+            license_number=license_number,
+            is_active=doctor_active,
+        )
+
+    def test_empty_clinic_roster_returns_zero_summary_and_empty_results(self) -> None:
+        self.client.force_authenticate(user=self.clinic_admin)
+        resp = self.client.get(self.url)
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        body = resp.json()
+        self.assertEqual(body["clinic"]["id"], self.clinic.id)
+        self.assertEqual(body["clinic"]["name"], "Lahore Retina Centre")
+        self.assertEqual(
+            body["summary"],
+            {
+                "total_doctors": 0,
+                "active_accounts": 0,
+                "pending_password_change": 0,
+                "inactive_accounts": 0,
+                "specialties_count": 0,
+                "specialties": [],
+            },
+        )
+        self.assertEqual(body["count"], 0)
+        self.assertEqual(body["results"], [])
+
+    def test_clinic_admin_lists_own_clinic_doctors_with_status_availability_and_filters(
+        self,
+    ) -> None:
+        doc_ready = self._create_doctor(
+            clinic=self.clinic,
+            username="dr_sara_ready",
+            email="sara.ready@retara.local",
+            full_name="Dr. Sara Ahmed",
+            specialty="Retina Specialist",
+            license_number="PMDC-11111",
+            doctor_active=True,
+            user_active=True,
+            must_change_password=False,
+        )
+        AvailabilitySlot.objects.create(
+            doctor=doc_ready,
+            slot_start="2026-12-20T09:00:00Z",
+            slot_end="2026-12-20T12:00:00Z",
+        )
+        doc_pending = self._create_doctor(
+            clinic=self.clinic,
+            username="dr_bilal_pending",
+            email="bilal.pending@retara.local",
+            full_name="Dr. Bilal Tariq",
+            specialty="Glaucoma Specialist",
+            license_number="PMDC-22222",
+            doctor_active=True,
+            user_active=True,
+            must_change_password=True,
+        )
+        doc_inactive = self._create_doctor(
+            clinic=self.clinic,
+            username="dr_omar_inactive",
+            email="omar.inactive@retara.local",
+            full_name="Dr. Omar Farooq",
+            specialty="Retina Specialist",
+            doctor_active=False,
+            user_active=True,
+            must_change_password=False,
+        )
+        # Other clinic doctor must never be exposed.
+        self._create_doctor(
+            clinic=self.other_clinic,
+            username="dr_karachi_hidden",
+            email="karachi.hidden@retara.local",
+            full_name="Dr. Hidden Karachi",
+            specialty="Pediatric Ophthalmology",
+        )
+
+        self.client.force_authenticate(user=self.clinic_admin)
+        resp = self.client.get(self.url)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        body = resp.json()
+
+        self.assertEqual(body["count"], 3)
+        self.assertEqual(
+            body["summary"],
+            {
+                "total_doctors": 3,
+                "active_accounts": 2,
+                "pending_password_change": 1,
+                "inactive_accounts": 1,
+                "specialties_count": 2,
+                "specialties": ["Glaucoma Specialist", "Retina Specialist"],
+            },
+        )
+        returned_ids = [item["id"] for item in body["results"]]
+        self.assertEqual(
+            returned_ids,
+            [doc_ready.id, doc_pending.id, doc_inactive.id],
+        )
+
+        first = body["results"][0]
+        self.assertEqual(first["email"], "sara.ready@retara.local")
+        self.assertEqual(first["username"], "dr_sara_ready")
+        self.assertEqual(first["specialty"], "Retina Specialist")
+        self.assertEqual(first["license_number"], "PMDC-11111")
+        self.assertTrue(first["is_active"])
+        self.assertTrue(first["user_is_active"])
+        self.assertFalse(first["must_change_password"])
+        self.assertEqual(len(first["availability"]), 1)
+
+        # Ensure no credential or sensitive fields leak.
+        raw_payload = resp.content.decode("utf-8")
+        self.assertNotIn("Dr. Hidden Karachi", raw_payload)
+        self.assertNotIn(self.password, raw_payload)
+        for item in body["results"]:
+            for forbidden_key in ("password", "token", "failed_login_attempts"):
+                self.assertNotIn(forbidden_key, item)
+
+        # Filter by q (name / email / specialty), specialty, and status while keeping clinic summary intact.
+        by_query = self.client.get(f"{self.url}?q=bilal.pending")
+        self.assertEqual(
+            [item["id"] for item in by_query.json()["results"]], [doc_pending.id]
+        )
+        self.assertEqual(by_query.json()["summary"]["total_doctors"], 3)
+
+        by_specialty = self.client.get(f"{self.url}?specialty=Retina%20Specialist")
+        self.assertEqual(
+            [item["id"] for item in by_specialty.json()["results"]],
+            [doc_ready.id, doc_inactive.id],
+        )
+
+        by_pending = self.client.get(f"{self.url}?status=pending_password_change")
+        self.assertEqual(
+            [item["id"] for item in by_pending.json()["results"]], [doc_pending.id]
+        )
+
+        by_active = self.client.get(f"{self.url}?status=active")
+        self.assertEqual(
+            [item["id"] for item in by_active.json()["results"]], [doc_ready.id]
+        )
+
+        by_inactive = self.client.get(f"{self.url}?status=inactive")
+        self.assertEqual(
+            [item["id"] for item in by_inactive.json()["results"]], [doc_inactive.id]
+        )
+
+    def test_unauthenticated_and_non_clinic_admin_rejected_on_get(self) -> None:
+        anon_resp = self.client.get(self.url)
+        self.assertEqual(anon_resp.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(anon_resp.json()["code"], "not_authenticated")
+
+        for role_code in (
+            RoleCode.SUPER_ADMIN,
+            RoleCode.DOCTOR,
+            RoleCode.PHARMACY_USER,
+            RoleCode.PATIENT,
+        ):
+            with self.subTest(role=role_code):
+                actor = User.objects.create_user(
+                    username=f"list_non_ca_{role_code}",
+                    email=f"list.non.ca.{role_code}@retara.local",
+                    password=self.password,
+                    role_code=role_code,
+                    is_email_verified=True,
+                )
+                self.client.force_authenticate(user=actor)
+                resp = self.client.get(self.url)
+                self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+                self.assertEqual(resp.json()["code"], "forbidden")
+
+    def test_cross_clinic_isolation_and_missing_or_inactive_clinic_on_get(self) -> None:
+        self._create_doctor(
+            clinic=self.other_clinic,
+            username="other_clinic_doc_isolated",
+            email="isolated@retara.local",
+            full_name="Dr. Isolated",
+        )
+        self.client.force_authenticate(user=self.clinic_admin)
+
+        for bad_param in (
+            f"clinic_id={self.other_clinic.id}",
+            f"clinic={self.other_clinic.id}",
+            "clinic_id=invalid",
+            "clinic_id=true",
+        ):
+            with self.subTest(param=bad_param):
+                resp = self.client.get(f"{self.url}?{bad_param}")
+                self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+                self.assertEqual(resp.json()["code"], "forbidden")
+
+        # Matching own clinic_id returns only own clinic doctors (empty here).
+        own_resp = self.client.get(f"{self.url}?clinic_id={self.clinic.id}")
+        self.assertEqual(own_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(own_resp.json()["results"], [])
+
+        # Missing clinic returns 400 clinic_not_found.
+        homeless_admin = User.objects.create_user(
+            username="list_homeless_admin",
+            email="list.homeless@retara.local",
+            password=self.password,
+            role_code=RoleCode.CLINIC_ADMIN,
+            is_email_verified=True,
+        )
+        self.client.force_authenticate(user=homeless_admin)
+        homeless_resp = self.client.get(self.url)
+        self.assertEqual(homeless_resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(homeless_resp.json()["code"], "clinic_not_found")
+
+        # Inactive clinic returns 403 forbidden.
+        self.other_clinic.is_active = False
+        self.other_clinic.save(update_fields=["is_active", "updated_at"])
+        self.client.force_authenticate(user=self.other_admin)
+        inactive_resp = self.client.get(self.url)
+        self.assertEqual(inactive_resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(inactive_resp.json()["code"], "forbidden")
+
+    def test_pagination_preserves_full_clinic_summary_totals(self) -> None:
+        for idx in range(12):
+            self._create_doctor(
+                clinic=self.clinic,
+                username=f"paginated_doc_{idx:02d}",
+                email=f"paginated.{idx:02d}@retara.local",
+                full_name=f"Dr. Paginated {idx:02d}",
+                specialty=(
+                    "General Ophthalmology" if idx % 2 == 0 else "Glaucoma Specialist"
+                ),
+                must_change_password=idx < 3,
+            )
+
+        self.client.force_authenticate(user=self.clinic_admin)
+        page1 = self.client.get(f"{self.url}?page=1")
+        self.assertEqual(page1.status_code, status.HTTP_200_OK)
+        p1_data = page1.json()
+        self.assertEqual(p1_data["count"], 12)
+        self.assertEqual(len(p1_data["results"]), 10)
+        self.assertIsNotNone(p1_data["next"])
+        self.assertEqual(p1_data["summary"]["total_doctors"], 12)
+        self.assertEqual(p1_data["summary"]["pending_password_change"], 3)
+        self.assertEqual(p1_data["summary"]["specialties_count"], 2)
+
+        page2 = self.client.get(f"{self.url}?page=2")
+        self.assertEqual(page2.status_code, status.HTTP_200_OK)
+        p2_data = page2.json()
+        self.assertEqual(len(p2_data["results"]), 2)
+        self.assertEqual(p2_data["summary"]["total_doctors"], 12)

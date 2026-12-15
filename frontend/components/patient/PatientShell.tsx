@@ -20,7 +20,7 @@ interface PatientShellProps {
 }
 
 const SIDEBAR_ITEMS = [
-  { key: "dashboard", label: "Dashboard", href: "/dashboard/patient", live: true },
+  { key: "dashboard", label: "Dashboard", href: "/dashboard/patient", live: false },
   { key: "screening", label: "Screening", href: "/dashboard/patient", live: false },
   { key: "records", label: "Records", href: "/dashboard/patient", live: false },
   { key: "doctors", label: "Doctors", href: "/dashboard/patient/doctors", live: true },
@@ -29,11 +29,11 @@ const SIDEBAR_ITEMS = [
 ] as const;
 
 const MOBILE_NAV_ITEMS = [
-  { key: "dashboard", label: "Home", href: "/dashboard/patient" },
-  { key: "screening", label: "Screen", href: "/dashboard/patient" },
-  { key: "records", label: "Records", href: "/dashboard/patient" },
-  { key: "doctors", label: "Doctors", href: "/dashboard/patient/doctors" },
-  { key: "more", label: "More", href: "/dashboard/patient" },
+  { key: "dashboard", label: "Home", href: "/dashboard/patient", live: false },
+  { key: "screening", label: "Screen", href: "/dashboard/patient", live: false },
+  { key: "records", label: "Records", href: "/dashboard/patient", live: false },
+  { key: "doctors", label: "Doctors", href: "/dashboard/patient/doctors", live: true },
+  { key: "more", label: "More", href: "/dashboard/patient", live: false },
 ] as const;
 
 function SidebarIcon({ itemKey }: { itemKey: string }) {
@@ -171,7 +171,7 @@ export function PatientShell({
       <aside className={styles.sidebar} aria-label="Patient navigation">
         <div className={styles.sidebarTop}>
           <div className={styles.brandBlock}>
-            <RetaraLogo variant="workspace" href="/dashboard/patient" />
+            <RetaraLogo variant="workspace" href="/dashboard/patient/doctors" />
             <span className={styles.tagline}>EYE CARE, CONNECTED</span>
           </div>
 
@@ -256,10 +256,18 @@ export function PatientShell({
               <span>Here to help</span>
             </p>
             <p className={styles.helpCopy}>Questions about your care?</p>
-            <Link href="/dashboard/patient" className={styles.helpLink}>
+            <button
+              type="button"
+              onClick={() =>
+                setSprintNotice(
+                  "Help center is scheduled for Sprint 2 and is not available yet."
+                )
+              }
+              className={styles.helpLink}
+            >
               Visit help center
               <span aria-hidden="true">↗</span>
-            </Link>
+            </button>
           </div>
 
           <button
@@ -283,7 +291,7 @@ export function PatientShell({
         <header className={styles.topbar}>
           <div className={styles.topbarLeft}>
             <div className={styles.mobileBrand}>
-              <RetaraLogo variant="workspace" href="/dashboard/patient" />
+              <RetaraLogo variant="workspace" href="/dashboard/patient/doctors" />
             </div>
             <p className={styles.breadcrumb}>
               Patient / <span className={styles.breadcrumbStrong}>{breadcrumb}</span>
@@ -422,21 +430,26 @@ export function PatientShell({
             item.key === "doctors"
               ? pathname.startsWith("/dashboard/patient/doctors")
               : false;
-          const isSprint2Only =
-            item.key === "screening" || item.key === "records" || item.key === "more";
 
-          if (isSprint2Only) {
+          if (!item.live) {
+            const noticeText =
+              item.key === "dashboard"
+                ? "Dashboard is scheduled for Sprint 2 and is not available yet."
+                : item.key === "more"
+                  ? "Additional patient settings are scheduled for Sprint 2 and are not available yet."
+                  : `${item.label} is scheduled for Sprint 2 and is not available yet.`;
             return (
-              <Link
+              <button
                 key={item.key}
-                href={item.href}
+                type="button"
+                onClick={() => setSprintNotice(noticeText)}
                 className={styles.mobileNavItem}
               >
                 <span className={styles.mobileNavIcon}>
                   <SidebarIcon itemKey={item.key} />
                 </span>
                 <span>{item.label}</span>
-              </Link>
+              </button>
             );
           }
 

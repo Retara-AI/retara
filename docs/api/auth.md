@@ -254,7 +254,9 @@ Marks the patient's email as verified and activates the account. The token is si
 `POST /api/auth/password-reset/`
 
 Emails a single-use reset link to `{FRONTEND_URL}/reset-password?token=…`.
-Requesting a new link invalidates any older unused one for the same account.
+Email matching is case-insensitive. Requesting a new link invalidates any older
+unused reset token for the same account under a per-user database row lock so
+concurrent requests leave only the newest usable link.
 
 - **Auth**: Public + CSRF required (`X-CSRFToken`)
 - **Throttle**: `5/hour` per IP (scope `auth_password_reset`)
@@ -275,20 +277,36 @@ Requesting a new link invalidates any older unused one for the same account.
 - **`400 Bad Request`**: `validation_error`.
 - **`429 Too Many Requests`**: `too_many_requests`.
 - The token lives in `EmailToken` with `purpose = "password_reset"` and expires
-  in 1 hour. In development the email prints to the terminal.
+  in **1 hour** (per team leader instruction consistent with decision `D-014`,
+  overriding the 24-hour expiry mentioned in the original Jira ticket; the
+  24-hour registration email verification expiry is unchanged). In development
+  the email prints to the terminal.
 
 ---
 
 ### 8. Confirm Password Reset
 `POST /api/auth/password-reset/confirm/`
 
-Consumes the emailed token and stores the new password. Also clears
-`failed_login_attempts` / `locked_until`, so a reset is how a locked-out user
-gets back in.
+Atomically consumes the single-use `password_reset` token and stores the new
+password. Verification tokens (`purpose = "verify"`) are rejected. Token
+validation, consumption, and password updates execute inside a transaction that
+locks the user row first and then the token row so concurrent confirmations
+cannot both succeed.
+
+On success, it also clears:
+- `failed_login_attempts` (set to `0`) and `locked_until` (set to `null`), so a
+  locked-out user can sign in immediately, and
+- `must_change_password` (set to `false`), satisfying the `AUTH-11` cross-ticket
+  rule so first-login users who reset via email are not forced to change their
+  password again.
+
+It does not alter the user's `role`, `is_email_verified`, or `is_active` status.
+Failed confirmation attempts leave the password, `must_change_password`, and
+lockout fields unchanged.
 
 - **Auth**: Public + CSRF required (`X-CSRFToken`)
 - **Throttle**: `5/hour` per IP (scope `auth_password_reset`)
-- **Password rule**: at least 12 characters, containing a number and a symbol.
+- **Password rule**: at least 12 characters (`settings.PASSWORD_MIN_LENGTH`), containing a number and a symbol.
 - **Request Body**:
 ```json
 {

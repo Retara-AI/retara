@@ -212,3 +212,5 @@ EMAIL_BACKEND = os.getenv(
 DEFAULT_FROM_EMAIL = "Retara <no-reply@retara.local>"
 
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
+AI_SERVICE_URL = os.getenv("AI_SERVICE_URL", "http://localhost:8001")
+AI_SERVICE_TIMEOUT_SECONDS = int(os.getenv("AI_SERVICE_TIMEOUT_SECONDS", "15"))

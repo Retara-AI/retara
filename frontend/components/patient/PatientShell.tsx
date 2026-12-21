@@ -20,8 +20,8 @@ interface PatientShellProps {
 }
 
 const SIDEBAR_ITEMS = [
-  { key: "dashboard", label: "Dashboard", href: "/dashboard/patient", live: false },
-  { key: "screening", label: "Screening", href: "/dashboard/patient", live: false },
+  { key: "dashboard", label: "Dashboard", href: "/dashboard/patient", live: true },
+  { key: "screening", label: "Screening", href: "/dashboard/patient/screening", live: true },
   { key: "records", label: "Records", href: "/dashboard/patient", live: false },
   { key: "doctors", label: "Doctors", href: "/dashboard/patient/doctors", live: true },
   { key: "assistant", label: "AI assistant", href: "/dashboard/patient", live: false, badge: "AI" },
@@ -29,8 +29,8 @@ const SIDEBAR_ITEMS = [
 ] as const;
 
 const MOBILE_NAV_ITEMS = [
-  { key: "dashboard", label: "Home", href: "/dashboard/patient", live: false },
-  { key: "screening", label: "Screen", href: "/dashboard/patient", live: false },
+  { key: "dashboard", label: "Home", href: "/dashboard/patient", live: true },
+  { key: "screening", label: "Screen", href: "/dashboard/patient/screening", live: true },
   { key: "records", label: "Records", href: "/dashboard/patient", live: false },
   { key: "doctors", label: "Doctors", href: "/dashboard/patient/doctors", live: true },
   { key: "more", label: "More", href: "/dashboard/patient", live: false },
@@ -176,7 +176,7 @@ export function PatientShell({
       <aside className={styles.sidebar} aria-label="Patient navigation">
         <div className={styles.sidebarTop}>
           <div className={styles.brandBlock}>
-            <RetaraLogo variant="workspace" href="/dashboard/patient/doctors" />
+            <RetaraLogo variant="workspace" href="/dashboard/patient" />
             <span className={styles.tagline}>EYE CARE, CONNECTED</span>
           </div>
 
@@ -200,9 +200,13 @@ export function PatientShell({
             <ul className={styles.navList}>
               {SIDEBAR_ITEMS.map((item) => {
                 const isActive =
-                  item.key === "doctors"
-                    ? pathname.startsWith("/dashboard/patient/doctors")
-                    : false;
+                  item.key === "dashboard"
+                    ? pathname === "/dashboard/patient"
+                    : item.key === "screening"
+                      ? pathname.startsWith("/dashboard/patient/screening")
+                      : item.key === "doctors"
+                        ? pathname.startsWith("/dashboard/patient/doctors")
+                        : false;
 
                 if (item.live) {
                   return (
@@ -296,7 +300,7 @@ export function PatientShell({
         <header className={styles.topbar}>
           <div className={styles.topbarLeft}>
             <div className={styles.mobileBrand}>
-              <RetaraLogo variant="workspace" href="/dashboard/patient/doctors" />
+              <RetaraLogo variant="workspace" href="/dashboard/patient" />
             </div>
             <p className={styles.breadcrumb}>
               Patient / <span className={styles.breadcrumbStrong}>{breadcrumb}</span>
@@ -432,17 +436,19 @@ export function PatientShell({
       <nav className={styles.mobileBottomNav} aria-label="Mobile patient navigation">
         {MOBILE_NAV_ITEMS.map((item) => {
           const isActive =
-            item.key === "doctors"
-              ? pathname.startsWith("/dashboard/patient/doctors")
-              : false;
+            item.key === "dashboard"
+              ? pathname === "/dashboard/patient"
+              : item.key === "screening"
+                ? pathname.startsWith("/dashboard/patient/screening")
+                : item.key === "doctors"
+                  ? pathname.startsWith("/dashboard/patient/doctors")
+                  : false;
 
           if (!item.live) {
             const noticeText =
-              item.key === "dashboard"
-                ? "Dashboard is scheduled for Sprint 2 and is not available yet."
-                : item.key === "more"
-                  ? "Additional patient settings are scheduled for Sprint 2 and are not available yet."
-                  : `${item.label} is scheduled for Sprint 2 and is not available yet.`;
+              item.key === "more"
+                ? "Additional patient settings are scheduled for Sprint 2 and are not available yet."
+                : `${item.label} is scheduled for Sprint 2 and is not available yet.`;
             return (
               <button
                 key={item.key}

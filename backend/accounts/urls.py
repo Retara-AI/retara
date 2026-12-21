@@ -80,4 +80,14 @@ urlpatterns = [
         views.DoctorMeProfileView.as_view(),
         name="doctor-me-profile",
     ),
+    path(
+        "patient/screening/validate/",
+        views.PatientScreeningValidateView.as_view(),
+        name="patient-screening-validate",
+    ),
+    path(
+        "patient/screening/summary/",
+        views.PatientScreeningSummaryView.as_view(),
+        name="patient-screening-summary",
+    ),
 ]

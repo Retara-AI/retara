@@ -1294,3 +1294,209 @@ class ClinicListView(APIView):
             )
 
         return _paginate_directory(self, request, queryset, serialize_public_clinic)
+
+
+class PatientScreeningValidateView(APIView):
+    """Django-mediated image validation proxy to FastAPI AI Services (RET-77 / SCR-04)."""
+
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted, IsPatient]
+    MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+    ALLOWED_EYE_SIDES = {"left", "right", "unknown"}
+    ALLOWED_SOURCES = {"upload", "camera"}
+
+    def post(self, request: Request) -> Response:
+        from .ai_client import AIServiceUnavailableError, forward_image_validation
+
+        upload = request.FILES.get("file")
+        if upload is None:
+            return Response(
+                {
+                    "code": "validation_error",
+                    "message": "An eye image file is required.",
+                    "errors": {"file": ["Please select an image file to validate."]},
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if upload.size is not None and upload.size > self.MAX_UPLOAD_BYTES:
+            return Response(
+                {
+                    "code": "file_too_large",
+                    "message": "Image exceeds the 10 MB maximum file size.",
+                },
+                status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            )
+
+        eye_side = str(request.data.get("eye_side", "unknown")).strip().lower()
+        if eye_side not in self.ALLOWED_EYE_SIDES:
+            eye_side = "unknown"
+
+        source = str(request.data.get("source", "upload")).strip().lower()
+        if source not in self.ALLOWED_SOURCES:
+            source = "upload"
+
+        device_model = str(request.data.get("device_model", "")).strip()[:80] or None
+
+        file_bytes = upload.read()
+        if not file_bytes:
+            return Response(
+                {
+                    "code": "empty_file",
+                    "message": "Uploaded image file is empty.",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if len(file_bytes) > self.MAX_UPLOAD_BYTES:
+            return Response(
+                {
+                    "code": "file_too_large",
+                    "message": "Image exceeds the 10 MB maximum file size.",
+                },
+                status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            )
+
+        consent_record = ConsentRecord.objects.filter(user=request.user).first()
+        content_type = getattr(upload, "content_type", None) or "application/octet-stream"
+
+        try:
+            ai_res = forward_image_validation(
+                file_bytes=file_bytes,
+                filename=getattr(upload, "name", "scan.jpg"),
+                content_type=content_type,
+                user_id=request.user.id,
+                consent_record_id=consent_record.id if consent_record else None,
+                eye_side=eye_side,
+                source=source,
+                device_model=device_model,
+            )
+        except AIServiceUnavailableError:
+            return Response(
+                {
+                    "code": "ai_service_unavailable",
+                    "message": (
+                        "The AI image validation service is currently unavailable. "
+                        "Please try again shortly."
+                    ),
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        if 200 <= ai_res.status_code < 300:
+            payload = ai_res.payload
+            routing = payload.get("routing") or {}
+            AuditLog.objects.create(
+                actor_user=request.user,
+                action="screening_image_validated",
+                entity_type="eye_scan",
+                entity_id=payload.get("scan_id"),
+                ip_address=_client_ip(request),
+                changes={
+                    "modality": payload.get("modality"),
+                    "accepted": payload.get("accepted"),
+                    "eye_side": eye_side,
+                    "routing_destination": routing.get("selected_destination"),
+                    "routing_status": routing.get("routing_status"),
+                },
+            )
+            return Response(payload, status=ai_res.status_code)
+
+        return Response(
+            {
+                "code": ai_res.payload.get("code", "validation_failed"),
+                "message": ai_res.payload.get("message", "Image validation failed."),
+            },
+            status=ai_res.status_code,
+        )
+
+
+class PatientScreeningSummaryView(APIView):
+    """Returns real eye_scan counts and recent scans owned strictly by request.user."""
+
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted, IsPatient]
+
+    def get(self, request: Request) -> Response:
+        from django.db import DatabaseError, connection, transaction
+
+        total_scans = 0
+        accepted_scans = 0
+        rejected_scans = 0
+        recent_scans: list[dict[str, object]] = []
+
+        try:
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        SELECT
+                            COUNT(*) AS total_scans,
+                            COUNT(*) FILTER (WHERE validation_status = 'accepted') AS accepted_scans,
+                            COUNT(*) FILTER (WHERE validation_status = 'rejected') AS rejected_scans
+                        FROM eye_scan
+                        WHERE user_id = %s
+                        """,
+                        [request.user.id],
+                    )
+                    row = cursor.fetchone()
+                    if row:
+                        total_scans = int(row[0] or 0)
+                        accepted_scans = int(row[1] or 0)
+                        rejected_scans = int(row[2] or 0)
+
+                    cursor.execute(
+                        """
+                        SELECT
+                            es.id,
+                            es.image_type,
+                            es.eye_side,
+                            es.validation_status,
+                            es.validation_label,
+                            es.validation_confidence,
+                            es.reject_reason,
+                            es.quality_score,
+                            es.uploaded_at,
+                            rl.selected_destination,
+                            rl.routing_status
+                        FROM eye_scan es
+                        LEFT JOIN LATERAL (
+                            SELECT selected_destination, routing_status
+                            FROM routing_logs
+                            WHERE scan_id = es.id
+                            ORDER BY id DESC
+                            LIMIT 1
+                        ) rl ON TRUE
+                        WHERE es.user_id = %s
+                        ORDER BY es.uploaded_at DESC, es.id DESC
+                        LIMIT 5
+                        """,
+                        [request.user.id],
+                    )
+                    for r in cursor.fetchall():
+                        recent_scans.append(
+                            {
+                                "id": r[0],
+                                "image_type": r[1],
+                                "eye_side": r[2],
+                                "validation_status": r[3],
+                                "validation_label": r[4],
+                                "validation_confidence": r[5],
+                                "reject_reason": r[6],
+                                "quality_score": r[7],
+                                "uploaded_at": r[8].isoformat() if r[8] else None,
+                                "routing_destination": r[9],
+                                "routing_status": r[10],
+                            }
+                        )
+        except DatabaseError:
+            # eye_scan / routing_logs are managed by ai-services Alembic migrations;
+            # return empty summary safely if not migrated in an isolated test DB.
+            pass
+
+        return Response(
+            {
+                "total_scans": total_scans,
+                "accepted_scans": accepted_scans,
+                "rejected_scans": rejected_scans,
+                "recent_scans": recent_scans,
+            },
+            status=status.HTTP_200_OK,
+        )

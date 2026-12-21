@@ -3033,3 +3033,168 @@ class ForcedPasswordChangeTests(APITestCase):
             pending_resp.json(),
             {"min_length": django_settings.PASSWORD_MIN_LENGTH},
         )
+
+
+class PatientScreeningIntegrationTests(APITestCase):
+    def setUp(self) -> None:
+        self.password = "Str0ng-Passw0rd!"
+        self.patient = User.objects.create_user(
+            username="screening_patient",
+            email="screening.patient@retara.local",
+            password=self.password,
+            full_name="Ayesha Patient",
+            role_code=RoleCode.PATIENT,
+            is_email_verified=True,
+        )
+        self.consent = ConsentRecord.objects.create(
+            user=self.patient,
+            terms_accepted=True,
+            privacy_accepted=True,
+        )
+        self.doctor = User.objects.create_user(
+            username="screening_doctor",
+            email="screening.doctor@retara.local",
+            password=self.password,
+            full_name="Dr. Tariq",
+            role_code=RoleCode.DOCTOR,
+            is_email_verified=True,
+        )
+        self.validate_url = reverse("patient-screening-validate")
+        self.summary_url = reverse("patient-screening-summary")
+
+    def _login_csrf(self, username: str) -> tuple[APIClient, str]:
+        client = APIClient(enforce_csrf_checks=True)
+        csrf_resp = client.get(reverse("auth-csrf"))
+        self.assertEqual(csrf_resp.status_code, status.HTTP_204_NO_CONTENT)
+        csrf = client.cookies["csrftoken"].value
+        login_resp = client.post(
+            reverse("auth-login"),
+            {"identifier": username, "password": self.password},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(login_resp.status_code, status.HTTP_200_OK)
+        return client, client.cookies["csrftoken"].value
+
+    def test_requires_authenticated_patient_and_csrf(self) -> None:
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        anon_resp = self.client.get(self.summary_url)
+        self.assertEqual(anon_resp.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        doc_client, doc_csrf = self._login_csrf(self.doctor.username)
+        doc_summary = doc_client.get(self.summary_url)
+        self.assertEqual(doc_summary.status_code, status.HTTP_403_FORBIDDEN)
+
+        img = SimpleUploadedFile("eye.png", b"\x89PNG\r\n\x1a\n", content_type="image/png")
+        doc_upload = doc_client.post(
+            self.validate_url,
+            {"file": img},
+            format="multipart",
+            HTTP_X_CSRFTOKEN=doc_csrf,
+        )
+        self.assertEqual(doc_upload.status_code, status.HTTP_403_FORBIDDEN)
+
+        pat_client, _ = self._login_csrf(self.patient.username)
+        no_csrf = pat_client.post(
+            self.validate_url,
+            {"file": SimpleUploadedFile("eye.png", b"123", content_type="image/png")},
+            format="multipart",
+        )
+        self.assertEqual(no_csrf.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_patient_upload_forwards_to_ai_service_and_audits(self) -> None:
+        from unittest.mock import patch
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .ai_client import AIServiceResponse
+
+        pat_client, csrf = self._login_csrf(self.patient.username)
+
+        mocked_payload = {
+            "status": "success",
+            "scan_id": 42,
+            "modality": "fundus",
+            "accepted": True,
+            "eye_score": 0.9994,
+            "threshold": 0.9892419,
+            "probabilities": {
+                "fundus": 0.9993,
+                "front_eye": 0.0001,
+                "face_or_selfie": 0.0,
+                "non_eye": 0.0006,
+                "other_medical": 0.0,
+            },
+            "quality_check": "pending_separate_validator",
+            "screening_eligible": False,
+            "reject_reason": None,
+            "routing": {
+                "request_id": "req-123",
+                "modality": "fundus",
+                "selected_destination": "model_a",
+                "routing_status": "model_unavailable",
+                "model_configured": False,
+                "reason": "Model A (Fundus Disease Screening) is not configured yet.",
+                "created_at": None,
+            },
+            "message": "Fundus modality accepted. Image quality validation is pending.",
+        }
+
+        with patch(
+            "accounts.ai_client.forward_image_validation",
+            return_value=AIServiceResponse(status_code=200, payload=mocked_payload),
+        ) as mock_forward:
+            img = SimpleUploadedFile("fundus.png", b"fake-png-bytes", content_type="image/png")
+            resp = pat_client.post(
+                self.validate_url,
+                {"file": img, "eye_side": "left", "source": "upload"},
+                format="multipart",
+                HTTP_X_CSRFTOKEN=csrf,
+            )
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.json()["modality"], "fundus")
+        self.assertEqual(resp.json()["routing"]["selected_destination"], "model_a")
+        mock_forward.assert_called_once()
+        call_kwargs = mock_forward.call_args.kwargs
+        self.assertEqual(call_kwargs["user_id"], self.patient.id)
+        self.assertEqual(call_kwargs["consent_record_id"], self.consent.id)
+        self.assertEqual(call_kwargs["eye_side"], "left")
+
+        audit = AuditLog.objects.filter(
+            actor_user=self.patient,
+            action="screening_image_validated",
+        ).first()
+        self.assertIsNotNone(audit)
+        assert audit is not None
+        self.assertEqual(audit.entity_id, 42)
+        self.assertEqual(audit.changes["modality"], "fundus")
+
+    def test_ai_service_unavailable_returns_503(self) -> None:
+        from unittest.mock import patch
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .ai_client import AIServiceUnavailableError
+
+        pat_client, csrf = self._login_csrf(self.patient.username)
+        with patch(
+            "accounts.ai_client.forward_image_validation",
+            side_effect=AIServiceUnavailableError("down"),
+        ):
+            img = SimpleUploadedFile("fundus.png", b"fake-png-bytes", content_type="image/png")
+            resp = pat_client.post(
+                self.validate_url,
+                {"file": img},
+                format="multipart",
+                HTTP_X_CSRFTOKEN=csrf,
+            )
+        self.assertEqual(resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(resp.json()["code"], "ai_service_unavailable")
+
+    def test_summary_endpoint_returns_safe_structure(self) -> None:
+        pat_client, _ = self._login_csrf(self.patient.username)
+        resp = pat_client.get(self.summary_url)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        data = resp.json()
+        self.assertIn("total_scans", data)
+        self.assertIn("accepted_scans", data)
+        self.assertIn("rejected_scans", data)
+        self.assertIn("recent_scans", data)

@@ -1,20 +1,27 @@
 "use client";
 
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { LazyMotion, domAnimation, m, useReducedMotion } from "motion/react";
-import { confirmPasswordReset, type AuthError } from "@/lib/api/auth";
+import {
+  confirmPasswordReset,
+  getPasswordPolicy,
+  type AuthError,
+} from "@/lib/api/auth";
 import { AuthField } from "./AuthField";
 import styles from "./AuthForm.module.css";
 
 type Status = "idle" | "submitting" | "success";
+
+const DEFAULT_MIN_PASSWORD_LENGTH = 12;
 
 export function ResetPasswordForm() {
   const prefersReducedMotion = useReducedMotion();
   const searchParams = useSearchParams();
   const token = searchParams.get("token") ?? "";
 
+  const [minLength, setMinLength] = useState(DEFAULT_MIN_PASSWORD_LENGTH);
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [status, setStatus] = useState<Status>("idle");
@@ -24,8 +31,27 @@ export function ResetPasswordForm() {
 
   const passwordRef = useRef<HTMLInputElement>(null);
   const confirmRef = useRef<HTMLInputElement>(null);
+  const alertRef = useRef<HTMLDivElement>(null);
 
-  const hasMinLength = password.length >= 12;
+  useEffect(() => {
+    let active = true;
+    void getPasswordPolicy().then((policy) => {
+      if (active && policy?.min_length) {
+        setMinLength(policy.min_length);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (error && alertRef.current) {
+      alertRef.current.focus();
+    }
+  }, [error]);
+
+  const hasMinLength = password.length >= minLength;
   const hasNumber = /\d/.test(password);
   const hasSymbol = /[^A-Za-z0-9\s]/.test(password);
 
@@ -36,15 +62,20 @@ export function ResetPasswordForm() {
     if (isBusy) return;
 
     if (!password) {
-      setPasswordError("Password is required.");
+      setPasswordError("New password is required.");
       passwordRef.current?.focus();
       return;
     }
     if (!hasMinLength || !hasNumber || !hasSymbol) {
       setPasswordError(
-        "Use at least 12 characters, including a number and a symbol."
+        `Use at least ${minLength} characters, including a number and a symbol.`
       );
       passwordRef.current?.focus();
+      return;
+    }
+    if (!confirm) {
+      setConfirmError("Please confirm your new password.");
+      confirmRef.current?.focus();
       return;
     }
     if (password !== confirm) {
@@ -69,6 +100,18 @@ export function ResetPasswordForm() {
   }
 
   const entry = prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 8 };
+  const tokenMissing = !token;
+  const showRequestNewLink =
+    tokenMissing ||
+    error?.code === "invalid_token" ||
+    error?.code === "token_used" ||
+    error?.code === "expired_token";
+  const errorTitle =
+    error?.code === "too_many_requests"
+      ? "Too many attempts"
+      : error?.code === "network_error"
+        ? "Connection issue"
+        : "We couldn't reset your password";
 
   return (
     <LazyMotion features={domAnimation} strict>
@@ -81,18 +124,16 @@ export function ResetPasswordForm() {
         <p className={styles.eyebrow}>Welcome to Retara</p>
         <h1 className={styles.heading}>Choose a new password</h1>
         <p className={styles.subtitle}>
-          Pick something strong — you’ll use it the next time you sign in.
+          Pick a strong password you&apos;ll use the next time you sign in. Reset
+          links expire in 1 hour and can only be used once.
         </p>
 
-        {!token && (
-          <div
-            role="alert"
-            className={`${styles.banner} ${styles.bannerError}`}
-          >
+        {tokenMissing && (
+          <div role="alert" className={`${styles.banner} ${styles.bannerError}`}>
             <div className={styles.bannerContent}>
-              <p className={styles.bannerTitle}>This link isn’t valid</p>
+              <p className={styles.bannerTitle}>This reset link isn&apos;t valid</p>
               <p>
-                The reset link is missing or incomplete. Request a new one and
+                The reset link is missing or incomplete. Request a new link and
                 open the latest email.
               </p>
               <div className={styles.bannerActions}>
@@ -106,6 +147,8 @@ export function ResetPasswordForm() {
 
         {error && (
           <div
+            ref={alertRef}
+            tabIndex={-1}
             role="alert"
             aria-live="assertive"
             className={`${styles.banner} ${styles.bannerError}`}
@@ -128,13 +171,15 @@ export function ResetPasswordForm() {
               <circle cx="12" cy="16.25" r="1" fill="currentColor" />
             </svg>
             <div className={styles.bannerContent}>
-              <p className={styles.bannerTitle}>We couldn’t reset your password</p>
+              <p className={styles.bannerTitle}>{errorTitle}</p>
               <p>{error.message}</p>
-              <div className={styles.bannerActions}>
-                <Link href="/forgot-password" className={styles.inlineActionLink}>
-                  Request a new link
-                </Link>
-              </div>
+              {showRequestNewLink && (
+                <div className={styles.bannerActions}>
+                  <Link href="/forgot-password" className={styles.inlineActionLink}>
+                    Request a new link
+                  </Link>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -173,7 +218,7 @@ export function ResetPasswordForm() {
             </div>
           </div>
         ) : (
-          token && (
+          !tokenMissing && (
             <form onSubmit={handleSubmit} className={styles.form} noValidate>
               <AuthField
                 id="reset-password"
@@ -189,9 +234,10 @@ export function ResetPasswordForm() {
                 autoComplete="new-password"
                 disabled={isBusy}
                 error={passwordError ?? undefined}
-                hint="At least 12 characters, including a number and symbol."
+                hint={`At least ${minLength} characters, including a number and a symbol.`}
                 inputRef={passwordRef}
                 enablePasswordToggle
+                allowClipboard
               />
 
               {password.length > 0 && (
@@ -202,7 +248,7 @@ export function ResetPasswordForm() {
                     }`}
                   >
                     <span aria-hidden="true">{hasMinLength ? "✓" : "•"}</span>
-                    <span>12+ characters</span>
+                    <span>{minLength}+ characters</span>
                   </li>
                   <li
                     className={`${styles.ruleItem} ${
@@ -239,6 +285,7 @@ export function ResetPasswordForm() {
                 error={confirmError ?? undefined}
                 inputRef={confirmRef}
                 enablePasswordToggle
+                allowClipboard
               />
 
               <button
@@ -247,7 +294,7 @@ export function ResetPasswordForm() {
                 aria-busy={isBusy}
                 className={styles.submitBtn}
               >
-                {isBusy ? "Updating password…" : "Set new password"}
+                {isBusy ? "Updating password..." : "Set new password"}
               </button>
             </form>
           )

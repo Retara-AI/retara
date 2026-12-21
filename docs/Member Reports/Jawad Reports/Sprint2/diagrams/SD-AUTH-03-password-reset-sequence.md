@@ -127,7 +127,7 @@ sequenceDiagram
         U->>Web: Enter new password and confirmation
 
         alt Client validation fails (empty, short, no number/symbol, mismatch)
-            Web-->>U: Inline field errors; no confirmation request
+            Web-->>U: Inline field errors, no confirmation request
         else Client validation passes
             opt csrftoken cookie missing
                 Web->>API: GET /api/auth/csrf/
@@ -146,10 +146,10 @@ sequenceDiagram
                 API-->>Web: 429 too_many_requests
                 Web-->>U: Show Too many attempts
             else Missing/malformed token or password
-                API-->>Web: 400 validation_error; token not consumed
+                API-->>Web: 400 validation_error, token not consumed
                 Web-->>U: Show inline/generic validation error
             else Weak password (under 12 chars or missing number/symbol)
-                API-->>Web: 400 weak_password; token not consumed
+                API-->>Web: 400 weak_password, token not consumed
                 Web-->>U: Show password policy error
             else Token lookup fails (unknown, verification purpose, or superseded)
                 API->>DB: SELECT EmailToken WHERE token AND purpose=password_reset
@@ -157,7 +157,7 @@ sequenceDiagram
                 API-->>Web: 400 invalid_token
                 Web-->>U: Show invalid-link banner and Request a new link
             else Token exists
-                API->>DB: BEGIN; lock User row then EmailToken row
+                API->>DB: BEGIN, lock User row then EmailToken row
                 alt Token already consumed
                     API-->>Web: 400 token_used
                     Web-->>U: Show already-used banner and Request a new link
@@ -168,7 +168,7 @@ sequenceDiagram
                     API->>DB: UPDATE EmailToken.used_at = now
                     API->>DB: UPDATE User.password hash, must_change_password=false, failed_login_attempts=0, locked_until=NULL
                     API->>DB: COMMIT
-                    Note over API,DB: set_password() changes the auth hash; existing session cookies no longer authenticate
+                    Note over API,DB: set_password() changes the auth hash, existing session cookies no longer authenticate
                     API-->>Web: 200 password_reset
                     Web-->>U: Show Password changed and Continue to sign in
 
@@ -187,7 +187,7 @@ sequenceDiagram
 
                     U->>Web: Submit new password at /login
                     Web->>API: POST /api/auth/login/ (new password)
-                    API->>DB: check_password(new) is true; clear lockout; rotate session key
+                    API->>DB: check_password(new) is true, clear lockout, rotate session key
                     API-->>Web: 200 user (must_change_password=false) + sessionid cookie
                     Web-->>U: Enter role workspace (no AUTH-11 gate)
                 end

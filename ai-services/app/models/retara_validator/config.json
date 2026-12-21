@@ -1,0 +1,37 @@
+{
+    "model_name": "Retara Modality Validator",
+    "version": "1.0",
+    "architecture": "EfficientNet-B0",
+    "input_size": [
+        224,
+        224
+    ],
+    "input_color": "RGB",
+    "normalization": {
+        "mean": [
+            0.485,
+            0.456,
+            0.406
+        ],
+        "std": [
+            0.229,
+            0.224,
+            0.225
+        ]
+    },
+    "class_names": [
+        "face_or_selfie",
+        "front_eye",
+        "fundus",
+        "non_eye",
+        "other_medical"
+    ],
+    "accepted_modalities": [
+        "fundus",
+        "front_eye"
+    ],
+    "eye_score_formula": "P(fundus) + P(front_eye)",
+    "rejection_threshold": 0.9892419,
+    "quality_validation": "Separate stage; not included",
+    "output": "Raw logits; apply softmax before scoring"
+}

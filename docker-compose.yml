@@ -15,5 +15,22 @@ services:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-retara}"]
       interval: 5s
       retries: 10
+  ai-services:
+    build:
+      context: ./ai-services
+    container_name: retara-ai-services
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-retara}
+      POSTGRES_USER: ${POSTGRES_USER:-retara}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-retara_dev_password}
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      CORS_ALLOWED_ORIGINS: http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000,http://127.0.0.1:8000
+    ports:
+      - "8001:8001"
 volumes:
   retara_pgdata:

@@ -8,6 +8,7 @@ import {
   type PatientScreeningSummary,
 } from "@/lib/api/screening";
 import { PatientShell } from "@/components/patient/PatientShell";
+import { MedicalDisclaimer } from "@/components/common/MedicalDisclaimer";
 import styles from "./PatientDashboard.module.css";
 
 function formatModalityLabel(label: string | null): string {
@@ -278,6 +279,8 @@ export function PatientDashboard() {
             </Link>
           </div>
         </section>
+
+        <MedicalDisclaimer variant="banner" showSpecialistLink />
       </div>
     </PatientShell>
   );

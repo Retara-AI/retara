@@ -1,0 +1,102 @@
+.disclaimer {
+  border-radius: var(--radius-lg, 12px);
+  border: 1px solid var(--status-info-border, #bfdbfe);
+  background-color: var(--status-info-bg, #eef4ff);
+  color: var(--ink-primary, #0f172a);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.inline {
+  border-radius: var(--radius-md, 8px);
+  padding: 12px 14px;
+}
+
+.banner {
+  padding: 16px 18px;
+}
+
+.print {
+  border-color: var(--border-subtle, #e2e8f0);
+  background-color: var(--bg-subtle, #f8fafc);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-full, 9999px);
+  background-color: var(--accent-primary-soft, #eef3fd);
+  border: 1px solid var(--status-info-border, #bfdbfe);
+  color: var(--status-info-text, #1e40af);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--ink-primary, #0f172a);
+}
+
+.body {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-secondary, #475569);
+}
+
+.link {
+  align-self: flex-start;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent-primary, #1040d0);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.link:hover {
+  color: var(--accent-primary-hover, #0d35b0);
+}
+
+@media print {
+  .disclaimer {
+    display: flex !important;
+    visibility: visible !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    border: 1.5px solid #64748b !important;
+    background-color: #f8fafc !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .title,
+  .body {
+    color: #0f172a !important;
+  }
+
+  .badge {
+    border-color: #64748b !important;
+    background-color: #e2e8f0 !important;
+    color: #0f172a !important;
+  }
+
+  .link {
+    display: none;
+  }
+}

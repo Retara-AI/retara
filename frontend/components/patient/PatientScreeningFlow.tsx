@@ -14,6 +14,7 @@ import {
   type ScreeningValidationResponse,
 } from "@/lib/api/screening";
 import { PatientShell } from "@/components/patient/PatientShell";
+import { MedicalDisclaimer } from "@/components/common/MedicalDisclaimer";
 import styles from "./PatientScreeningFlow.module.css";
 
 type FlowStep = "consent" | "capture" | "result";
@@ -482,11 +483,13 @@ export function PatientScreeningFlow() {
 
                 <div className={styles.pendingNotice} role="status">
                   {result.accepted
-                    ? "Modality acceptance is not a clinical grade or diagnosis. Dedicated image-quality validation and disease-analysis models (Model A / Model B) are pending integration."
+                    ? "Dedicated image-quality validation and disease-analysis models (Model A / Model B) are pending integration."
                     : result.message}
                 </div>
               </div>
             </div>
+
+            <MedicalDisclaimer variant="banner" showSpecialistLink />
 
             <div className={styles.footerBar}>
               <button

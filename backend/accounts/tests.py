@@ -1,24 +1,28 @@
+import threading
 from datetime import timedelta
 from decimal import Decimal
 from io import StringIO
 from unittest.mock import patch
 
 from django.apps import apps
+from django.conf import settings
 from django.contrib.sessions.models import Session
 from django.core import mail
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connections, transaction
 from django.db.models import ProtectedError
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.test import APIClient, APITestCase
+from rest_framework.test import APIClient, APITestCase, APITransactionTestCase
 
 from .models import (
+    EMAIL_VERIFICATION_TOKEN_TTL,
+    PASSWORD_RESET_TOKEN_TTL,
     SEEDED_ROLES,
     AuditLog,
     AvailabilitySlot,
@@ -1133,11 +1137,575 @@ class PasswordResetTests(APITestCase):
         client, csrf = self._client()
         self._request_reset(client, csrf, self.user.email)
         reset_token = self._emailed_token()
-        self._confirm(client, csrf, reset_token, self.new_password)
+        confirm = self._confirm(client, csrf, reset_token, self.new_password)
+        self.assertEqual(confirm.status_code, status.HTTP_200_OK)
 
         self.user.refresh_from_db()
         self.assertEqual(self.user.failed_login_attempts, 0)
         self.assertIsNone(self.user.locked_until)
+
+        login = client.post(
+            reverse("auth-login"),
+            {"identifier": self.user.username, "password": self.new_password},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(login.status_code, status.HTTP_200_OK)
+
+    def test_case_insensitive_email_matching_and_1h_expiry(self) -> None:
+        client, csrf = self._client()
+        before = timezone.now()
+        resp = self._request_reset(client, csrf, "  RESET.Patient@Retara.LOCAL  ")
+        after = timezone.now()
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIn("1 hour", resp.json()["message"])
+        self.assertEqual(PASSWORD_RESET_TOKEN_TTL, timedelta(hours=1))
+        self.assertEqual(EMAIL_VERIFICATION_TOKEN_TTL, timedelta(hours=24))
+
+        reset_token_obj = EmailToken.objects.get(
+            user=self.user,
+            purpose=EmailToken.Purpose.PASSWORD_RESET,
+        )
+        self.assertGreaterEqual(
+            reset_token_obj.expires_at,
+            before + timedelta(hours=1) - timedelta(seconds=2),
+        )
+        self.assertLessEqual(
+            reset_token_obj.expires_at,
+            after + timedelta(hours=1) + timedelta(seconds=2),
+        )
+
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, [self.user.email])
+        self.assertIn("1 hour", mail.outbox[0].body)
+        self.assertIn("/reset-password?token=", mail.outbox[0].body)
+
+        # Registration email verification expiry must remain 24 hours.
+        mail.outbox.clear()
+        reg_before = timezone.now()
+        reg_resp = client.post(
+            reverse("auth-register"),
+            {
+                "full_name": "Verify Patient",
+                "email": "verify.ttl@retara.local",
+                "password": self.new_password,
+                "terms_accepted": True,
+                "privacy_accepted": True,
+            },
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        reg_after = timezone.now()
+        self.assertEqual(reg_resp.status_code, status.HTTP_201_CREATED)
+        verify_token = EmailToken.objects.get(
+            user__email="verify.ttl@retara.local",
+            purpose=EmailToken.Purpose.VERIFY,
+        )
+        self.assertGreaterEqual(
+            verify_token.expires_at,
+            reg_before + timedelta(hours=24) - timedelta(seconds=2),
+        )
+        self.assertLessEqual(
+            verify_token.expires_at,
+            reg_after + timedelta(hours=24) + timedelta(seconds=2),
+        )
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("24 hours", mail.outbox[0].body)
+
+    def test_only_the_newest_link_exists_in_db(self) -> None:
+        client, csrf = self._client()
+        self._request_reset(client, csrf, self.user.email)
+        first = self._emailed_token()
+
+        mail.outbox.clear()
+        self._request_reset(client, csrf, self.user.email)
+        second = self._emailed_token()
+
+        unused = EmailToken.objects.filter(
+            user=self.user,
+            purpose=EmailToken.Purpose.PASSWORD_RESET,
+            used_at__isnull=True,
+        )
+        self.assertEqual(unused.count(), 1)
+        self.assertEqual(unused.first().token, second)
+        self.assertNotEqual(first, second)
+
+    def test_email_verification_token_cannot_reset_password(self) -> None:
+        verify_token = EmailToken.issue(
+            self.user,
+            purpose=EmailToken.Purpose.VERIFY,
+            ttl=EMAIL_VERIFICATION_TOKEN_TTL,
+        )
+        client, csrf = self._client()
+        resp = self._confirm(client, csrf, verify_token.token, self.new_password)
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.json()["code"], "invalid_token")
+
+        verify_token.refresh_from_db()
+        self.assertIsNone(verify_token.used_at)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(self.old_password))
+
+    def test_reset_clears_must_change_password_for_forced_change_roles(self) -> None:
+        role_workspaces = (
+            (RoleCode.CLINIC_ADMIN, "clinic-admin"),
+            (RoleCode.DOCTOR, "doctor"),
+            (RoleCode.PHARMACY_USER, "pharmacy"),
+        )
+        for role_code, slug in role_workspaces:
+            with self.subTest(role=role_code):
+                mail.outbox.clear()
+                cache.clear()
+                account = User.objects.create_user(
+                    username=f"reset_fc_{role_code}",
+                    email=f"reset.fc.{role_code}@retara.local",
+                    password=self.old_password,
+                    role_code=role_code,
+                    is_email_verified=True,
+                    must_change_password=True,
+                )
+                self.assertTrue(account.requires_password_change)
+
+                client, csrf = self._client()
+                # Confirm initial forced password-change gate remains active before reset.
+                temp_login = client.post(
+                    reverse("auth-login"),
+                    {"identifier": account.username, "password": self.old_password},
+                    format="json",
+                    HTTP_X_CSRFTOKEN=csrf,
+                )
+                self.assertEqual(temp_login.status_code, status.HTTP_200_OK)
+                self.assertTrue(temp_login.json()["user"]["must_change_password"])
+                gated = client.get(reverse(f"workspace-{slug}"))
+                self.assertEqual(gated.status_code, status.HTTP_403_FORBIDDEN)
+                self.assertEqual(gated.json()["code"], "password_change_required")
+
+                csrf = client.cookies["csrftoken"].value
+                client.post(reverse("auth-logout"), HTTP_X_CSRFTOKEN=csrf)
+                csrf = client.cookies["csrftoken"].value
+
+                # Perform email-link password reset.
+                req = self._request_reset(client, csrf, account.email)
+                self.assertEqual(req.status_code, status.HTTP_200_OK)
+                token = self._emailed_token()
+
+                confirm = self._confirm(client, csrf, token, self.new_password)
+                self.assertEqual(confirm.status_code, status.HTTP_200_OK)
+                self.assertEqual(confirm.json()["code"], "password_reset")
+
+                account.refresh_from_db()
+                self.assertFalse(account.must_change_password)
+                self.assertFalse(account.requires_password_change)
+                self.assertTrue(account.check_password(self.new_password))
+                self.assertFalse(account.check_password(self.old_password))
+
+                # Old password fails; new password signs in without forced redirect.
+                old_login = client.post(
+                    reverse("auth-login"),
+                    {"identifier": account.username, "password": self.old_password},
+                    format="json",
+                    HTTP_X_CSRFTOKEN=csrf,
+                )
+                self.assertEqual(old_login.status_code, status.HTTP_401_UNAUTHORIZED)
+
+                new_login = client.post(
+                    reverse("auth-login"),
+                    {"identifier": account.username, "password": self.new_password},
+                    format="json",
+                    HTTP_X_CSRFTOKEN=csrf,
+                )
+                self.assertEqual(new_login.status_code, status.HTTP_200_OK)
+                self.assertFalse(new_login.json()["user"]["must_change_password"])
+                self.assertEqual(
+                    client.get(reverse(f"workspace-{slug}")).status_code,
+                    status.HTTP_200_OK,
+                )
+
+    def test_failed_reset_preserves_password_lockout_and_must_change_flag(self) -> None:
+        locked_until = timezone.now() + timedelta(minutes=10)
+        pending_doc = User.objects.create_user(
+            username="reset_fail_doc",
+            email="reset.fail.doc@retara.local",
+            password=self.old_password,
+            role_code=RoleCode.DOCTOR,
+            is_email_verified=True,
+            must_change_password=True,
+            failed_login_attempts=4,
+            locked_until=locked_until,
+        )
+        verify_token = EmailToken.issue(
+            pending_doc,
+            purpose=EmailToken.Purpose.VERIFY,
+            ttl=EMAIL_VERIFICATION_TOKEN_TTL,
+        )
+        expired_token = EmailToken.objects.create(
+            user=pending_doc,
+            token="expired-reset-token-for-flag-test",
+            purpose=EmailToken.Purpose.PASSWORD_RESET,
+            expires_at=timezone.now() - timedelta(minutes=1),
+        )
+        used_token = EmailToken.objects.create(
+            user=pending_doc,
+            token="used-reset-token-for-flag-test",
+            purpose=EmailToken.Purpose.PASSWORD_RESET,
+            expires_at=timezone.now() + timedelta(hours=1),
+            used_at=timezone.now() - timedelta(minutes=5),
+        )
+        valid_token = EmailToken.issue(
+            pending_doc,
+            purpose=EmailToken.Purpose.PASSWORD_RESET,
+            ttl=PASSWORD_RESET_TOKEN_TTL,
+        )
+
+        client, csrf = self._client()
+        cases = (
+            ("invalid_token", "nonexistent-token", self.new_password),
+            ("verify_token", verify_token.token, self.new_password),
+            ("expired_token", expired_token.token, self.new_password),
+            ("used_token", used_token.token, self.new_password),
+            ("weak_password", valid_token.token, "short1!"),
+            (
+                "too_short_policy",
+                valid_token.token,
+                "A1!" + "x" * (settings.PASSWORD_MIN_LENGTH - 4),
+            ),
+        )
+        for label, tok, pw in cases:
+            with self.subTest(case=label):
+                cache.clear()
+                resp = self._confirm(client, csrf, tok, pw)
+                self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+                pending_doc.refresh_from_db()
+                self.assertTrue(pending_doc.must_change_password)
+                self.assertTrue(pending_doc.check_password(self.old_password))
+                self.assertEqual(pending_doc.failed_login_attempts, 4)
+                self.assertIsNotNone(pending_doc.locked_until)
+
+        valid_token.refresh_from_db()
+        self.assertIsNone(valid_token.used_at)
+
+    def test_reset_succeeds_for_all_five_roles_without_changing_role_or_status(
+        self,
+    ) -> None:
+        all_roles = (
+            (RoleCode.SUPER_ADMIN, True, True),
+            (RoleCode.CLINIC_ADMIN, True, True),
+            (RoleCode.DOCTOR, True, True),
+            (RoleCode.PHARMACY_USER, True, True),
+            (RoleCode.PATIENT, False, True),
+        )
+        for role_code, verified, active in all_roles:
+            with self.subTest(role=role_code):
+                mail.outbox.clear()
+                cache.clear()
+                account = User.objects.create_user(
+                    username=f"reset_all_{role_code}",
+                    email=f"reset.all.{role_code}@retara.local",
+                    password=self.old_password,
+                    role_code=role_code,
+                    is_email_verified=verified,
+                    is_active=active,
+                    must_change_password=False,
+                )
+                client, csrf = self._client()
+                self.assertEqual(
+                    self._request_reset(client, csrf, account.email).status_code,
+                    status.HTTP_200_OK,
+                )
+                token = self._emailed_token()
+                confirm = self._confirm(client, csrf, token, self.new_password)
+                self.assertEqual(confirm.status_code, status.HTTP_200_OK)
+
+                account.refresh_from_db()
+                self.assertEqual(account.role.code, role_code)
+                self.assertEqual(account.is_email_verified, verified)
+                self.assertEqual(account.is_active, active)
+                self.assertFalse(account.must_change_password)
+                self.assertTrue(account.check_password(self.new_password))
+
+                if verified:
+                    login = client.post(
+                        reverse("auth-login"),
+                        {"identifier": account.username, "password": self.new_password},
+                        format="json",
+                        HTTP_X_CSRFTOKEN=csrf,
+                    )
+                    self.assertEqual(login.status_code, status.HTTP_200_OK)
+                    self.assertFalse(login.json()["user"]["must_change_password"])
+
+    def test_csrf_enforced_on_password_reset_endpoints(self) -> None:
+        client = APIClient(enforce_csrf_checks=True)
+        req_resp = client.post(
+            self.request_url,
+            {"email": self.user.email},
+            format="json",
+        )
+        self.assertEqual(req_resp.status_code, status.HTTP_403_FORBIDDEN)
+
+        confirm_resp = client.post(
+            self.confirm_url,
+            {"token": "some-token", "password": self.new_password},
+            format="json",
+        )
+        self.assertEqual(confirm_resp.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_password_reset_throttle_returns_429(self) -> None:
+        client, csrf = self._client()
+        throttled = None
+        for _ in range(6):
+            resp = self._request_reset(client, csrf, "unknown@retara.local")
+            if resp.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+                throttled = resp
+                break
+
+        self.assertIsNotNone(throttled)
+        assert throttled is not None
+        self.assertEqual(throttled.json()["code"], "too_many_requests")
+
+        # Confirm endpoint shares the same throttle scope.
+        cache.clear()
+        confirm_throttled = None
+        for _ in range(6):
+            resp = self._confirm(client, csrf, "invalid-token", self.new_password)
+            if resp.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+                confirm_throttled = resp
+                break
+
+        self.assertIsNotNone(confirm_throttled)
+        assert confirm_throttled is not None
+        self.assertEqual(confirm_throttled.json()["code"], "too_many_requests")
+
+
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class PasswordResetConcurrencyTests(APITransactionTestCase):
+    """PostgreSQL concurrency tests using real transactions and row locks."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        mail.outbox.clear()
+        for code, name in SEEDED_ROLES:
+            Role.objects.get_or_create(code=code, defaults={"name": name})
+        self.old_password = "Old-Passw0rd!123"
+        self.user = User.objects.create_user(
+            username="concurrent_doc",
+            email="concurrent.doc@retara.local",
+            password=self.old_password,
+            role_code=RoleCode.DOCTOR,
+            is_email_verified=True,
+            must_change_password=True,
+            failed_login_attempts=5,
+            locked_until=timezone.now() + timedelta(minutes=10),
+        )
+        self.request_url = reverse("auth-password-reset")
+        self.confirm_url = reverse("auth-password-reset-confirm")
+
+    def _new_csrf_client(self) -> tuple[APIClient, str]:
+        client = APIClient(enforce_csrf_checks=True)
+        resp = client.get(reverse("auth-csrf"))
+        self.assertEqual(resp.status_code, status.HTTP_204_NO_CONTENT)
+        return client, client.cookies["csrftoken"].value
+
+    def test_concurrent_confirm_allows_only_one_success(self) -> None:
+        token = EmailToken.issue(
+            self.user,
+            purpose=EmailToken.Purpose.PASSWORD_RESET,
+            ttl=PASSWORD_RESET_TOKEN_TTL,
+        )
+        passwords = ("Winner-One!2026", "Winner-Two!2026")
+        barrier = threading.Barrier(2)
+        results: list[tuple[str, int, str]] = []
+        errors: list[Exception] = []
+
+        def worker(candidate_password: str) -> None:
+            try:
+                client, csrf = self._new_csrf_client()
+                barrier.wait(timeout=10)
+                resp = client.post(
+                    self.confirm_url,
+                    {"token": token.token, "password": candidate_password},
+                    format="json",
+                    HTTP_X_CSRFTOKEN=csrf,
+                )
+                results.append(
+                    (candidate_password, resp.status_code, resp.json().get("code", ""))
+                )
+            except Exception as exc:  # pragma: no cover - surfaced by assertEqual
+                errors.append(exc)
+            finally:
+                connections.close_all()
+
+        threads = [
+            threading.Thread(target=worker, args=(pw,)) for pw in passwords
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=15)
+            self.assertFalse(thread.is_alive(), "Concurrent confirm thread timed out.")
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 2)
+
+        successes = [item for item in results if item[1] == status.HTTP_200_OK]
+        failures = [item for item in results if item[1] == status.HTTP_400_BAD_REQUEST]
+        self.assertEqual(len(successes), 1)
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(successes[0][2], "password_reset")
+        self.assertEqual(failures[0][2], "token_used")
+
+        winning_password = successes[0][0]
+        losing_password = failures[0][0]
+
+        self.user.refresh_from_db()
+        token.refresh_from_db()
+        self.assertIsNotNone(token.used_at)
+        self.assertTrue(self.user.check_password(winning_password))
+        self.assertFalse(self.user.check_password(losing_password))
+        self.assertFalse(self.user.check_password(self.old_password))
+        self.assertFalse(self.user.must_change_password)
+        self.assertEqual(self.user.failed_login_attempts, 0)
+        self.assertIsNone(self.user.locked_until)
+
+    def test_concurrent_reset_requests_leave_only_newest_usable_token(self) -> None:
+        barrier = threading.Barrier(2)
+        statuses: list[int] = []
+        errors: list[Exception] = []
+
+        def worker() -> None:
+            try:
+                client, csrf = self._new_csrf_client()
+                barrier.wait(timeout=10)
+                resp = client.post(
+                    self.request_url,
+                    {"email": self.user.email},
+                    format="json",
+                    HTTP_X_CSRFTOKEN=csrf,
+                )
+                statuses.append(resp.status_code)
+            except Exception as exc:  # pragma: no cover - surfaced by assertEqual
+                errors.append(exc)
+            finally:
+                connections.close_all()
+
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=15)
+            self.assertFalse(thread.is_alive(), "Concurrent request thread timed out.")
+
+        self.assertEqual(errors, [])
+        self.assertEqual(statuses, [status.HTTP_200_OK, status.HTTP_200_OK])
+
+        unused_tokens = list(
+            EmailToken.objects.filter(
+                user=self.user,
+                purpose=EmailToken.Purpose.PASSWORD_RESET,
+                used_at__isnull=True,
+            )
+        )
+        self.assertEqual(len(unused_tokens), 1)
+        surviving_token = unused_tokens[0].token
+
+        emailed_tokens = [
+            message.body.split("token=", 1)[1].split("\n", 1)[0].strip()
+            for message in mail.outbox
+        ]
+        self.assertEqual(len(emailed_tokens), 2)
+        self.assertIn(surviving_token, emailed_tokens)
+
+        superseded_tokens = [t for t in emailed_tokens if t != surviving_token]
+        self.assertEqual(len(superseded_tokens), 1)
+
+        client, csrf = self._new_csrf_client()
+        stale = client.post(
+            self.confirm_url,
+            {"token": superseded_tokens[0], "password": "New-Passw0rd!789"},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(stale.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(stale.json()["code"], "invalid_token")
+
+        fresh = client.post(
+            self.confirm_url,
+            {"token": surviving_token, "password": "New-Passw0rd!789"},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(fresh.status_code, status.HTTP_200_OK)
+        self.assertEqual(fresh.json()["code"], "password_reset")
+
+    def test_concurrent_request_and_confirm_do_not_deadlock(self) -> None:
+        initial_token = EmailToken.issue(
+            self.user,
+            purpose=EmailToken.Purpose.PASSWORD_RESET,
+            ttl=PASSWORD_RESET_TOKEN_TTL,
+        )
+        barrier = threading.Barrier(2)
+        outcomes: dict[str, tuple[int, str]] = {}
+        errors: list[Exception] = []
+
+        def requester() -> None:
+            try:
+                client, csrf = self._new_csrf_client()
+                barrier.wait(timeout=10)
+                resp = client.post(
+                    self.request_url,
+                    {"email": self.user.email},
+                    format="json",
+                    HTTP_X_CSRFTOKEN=csrf,
+                )
+                outcomes["request"] = (resp.status_code, resp.json().get("code", ""))
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+            finally:
+                connections.close_all()
+
+        def confirmer() -> None:
+            try:
+                client, csrf = self._new_csrf_client()
+                barrier.wait(timeout=10)
+                resp = client.post(
+                    self.confirm_url,
+                    {"token": initial_token.token, "password": "Race-Passw0rd!2026"},
+                    format="json",
+                    HTTP_X_CSRFTOKEN=csrf,
+                )
+                outcomes["confirm"] = (resp.status_code, resp.json().get("code", ""))
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+            finally:
+                connections.close_all()
+
+        t_req = threading.Thread(target=requester)
+        t_conf = threading.Thread(target=confirmer)
+        t_req.start()
+        t_conf.start()
+        t_req.join(timeout=15)
+        t_conf.join(timeout=15)
+        self.assertFalse(t_req.is_alive())
+        self.assertFalse(t_conf.is_alive())
+
+        self.assertEqual(errors, [])
+        self.assertEqual(outcomes["request"], (status.HTTP_200_OK, "reset_requested"))
+        self.assertIn(
+            outcomes["confirm"],
+            (
+                (status.HTTP_200_OK, "password_reset"),
+                (status.HTTP_400_BAD_REQUEST, "invalid_token"),
+            ),
+        )
+        # Either way, at most one unused reset token remains (the newly requested one).
+        self.assertEqual(
+            EmailToken.objects.filter(
+                user=self.user,
+                purpose=EmailToken.Purpose.PASSWORD_RESET,
+                used_at__isnull=True,
+            ).count(),
+            1,
+        )
 
 
 class SeedDevUsersCommandTests(APITestCase):

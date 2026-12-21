@@ -520,19 +520,38 @@ class PasswordResetRequestView(APIView):
         serializer.is_valid(raise_exception=True)
         email = serializer.validated_data["email"]
 
-        user = User.objects.filter(email__iexact=email).first()
-        if user is not None:
-            # Keep only the newest link so an older email cannot be used later.
-            EmailToken.objects.filter(
-                user=user,
-                purpose=EmailToken.Purpose.PASSWORD_RESET,
-                used_at__isnull=True,
-            ).delete()
-            token = EmailToken.issue(
-                user,
-                purpose=EmailToken.Purpose.PASSWORD_RESET,
-                ttl=PASSWORD_RESET_TOKEN_TTL,
-            )
+        token: EmailToken | None = None
+        recipient_email = ""
+        recipient_username = ""
+
+        user_id = (
+            User.objects.filter(email__iexact=email).values_list("pk", flat=True).first()
+        )
+        if user_id is not None:
+            # Lock the User row first (consistent lock order with confirm, login,
+            # and change-password) so concurrent reset requests serialize and
+            # leave only the newest unused token for this account.
+            with transaction.atomic():
+                locked_user = (
+                    User.objects.select_for_update(of=("self",))
+                    .filter(pk=user_id)
+                    .first()
+                )
+                if locked_user is not None:
+                    EmailToken.objects.filter(
+                        user=locked_user,
+                        purpose=EmailToken.Purpose.PASSWORD_RESET,
+                        used_at__isnull=True,
+                    ).delete()
+                    token = EmailToken.issue(
+                        locked_user,
+                        purpose=EmailToken.Purpose.PASSWORD_RESET,
+                        ttl=PASSWORD_RESET_TOKEN_TTL,
+                    )
+                    recipient_email = locked_user.email
+                    recipient_username = locked_user.username
+
+        if token is not None:
             reset_url = (
                 f"{settings.FRONTEND_URL.rstrip('/')}"
                 f"/reset-password?token={token.token}"
@@ -540,7 +559,7 @@ class PasswordResetRequestView(APIView):
             send_mail(
                 "Reset your Retara password",
                 (
-                    f"Hi {user.username},\n\n"
+                    f"Hi {recipient_username},\n\n"
                     "Use this link to choose a new password:\n"
                     f"{reset_url}\n\n"
                     "This link expires in 1 hour and can only be used once. If "
@@ -548,7 +567,7 @@ class PasswordResetRequestView(APIView):
                     "will not change."
                 ),
                 settings.DEFAULT_FROM_EMAIL,
-                [user.email],
+                [recipient_email],
                 fail_silently=False,
             )
 
@@ -571,38 +590,72 @@ class PasswordResetConfirmView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        token = (
-            EmailToken.objects.select_related("user")
-            .filter(token=data["token"], purpose=EmailToken.Purpose.PASSWORD_RESET)
+        token_ref = (
+            EmailToken.objects.filter(
+                token=data["token"],
+                purpose=EmailToken.Purpose.PASSWORD_RESET,
+            )
+            .values("pk", "user_id")
             .first()
         )
-        if token is None:
+        if token_ref is None:
             raise RetaraAPIError(
                 "invalid_token",
                 "This password reset link is invalid.",
             )
-        if token.used_at is not None:
-            raise RetaraAPIError(
-                "token_used",
-                "This password reset link has already been used. Request a new one.",
-            )
-        if not token.is_valid:
-            raise RetaraAPIError(
-                "expired_token",
-                "This password reset link has expired. Request a new one.",
-            )
 
+        # Lock User first, then EmailToken (matching PasswordResetRequestView's
+        # lock order) to prevent deadlocks and ensure only one concurrent request
+        # can consume a token or update the user's password and flags.
         with transaction.atomic():
+            locked_user = (
+                User.objects.select_for_update(of=("self",))
+                .filter(pk=token_ref["user_id"])
+                .first()
+            )
+            if locked_user is None:
+                raise RetaraAPIError(
+                    "invalid_token",
+                    "This password reset link is invalid.",
+                )
+
+            token = (
+                EmailToken.objects.select_for_update()
+                .filter(
+                    pk=token_ref["pk"],
+                    user_id=locked_user.pk,
+                    purpose=EmailToken.Purpose.PASSWORD_RESET,
+                )
+                .first()
+            )
+            if token is None:
+                raise RetaraAPIError(
+                    "invalid_token",
+                    "This password reset link is invalid.",
+                )
+            if token.used_at is not None:
+                raise RetaraAPIError(
+                    "token_used",
+                    "This password reset link has already been used. Request a new one.",
+                )
+            if not token.is_valid:
+                raise RetaraAPIError(
+                    "expired_token",
+                    "This password reset link has expired. Request a new one.",
+                )
+
             token.used_at = timezone.now()
             token.save(update_fields=["used_at"])
-            user = token.user
-            user.set_password(data["password"])
-            # A reset is how a locked-out user gets back in, so clear the lock.
-            user.failed_login_attempts = 0
-            user.locked_until = None
-            user.save(
+            locked_user.set_password(data["password"])
+            # A reset satisfies forced first-login password change (AUTH-11)
+            # and clears login lockout state.
+            locked_user.must_change_password = False
+            locked_user.failed_login_attempts = 0
+            locked_user.locked_until = None
+            locked_user.save(
                 update_fields=[
                     "password",
+                    "must_change_password",
                     "failed_login_attempts",
                     "locked_until",
                     "updated_at",

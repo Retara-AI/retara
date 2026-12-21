@@ -3033,3 +3033,178 @@ class ForcedPasswordChangeTests(APITestCase):
             pending_resp.json(),
             {"min_length": django_settings.PASSWORD_MIN_LENGTH},
         )
+
+
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class ResendVerificationEmailTests(APITestCase):
+    csrf_url = reverse("auth-csrf")
+    resend_url = reverse("auth-verify-email-resend")
+    verify_url = reverse("auth-verify-email")
+
+    def setUp(self) -> None:
+        cache.clear()
+        mail.outbox.clear()
+
+    def _csrf_client(self) -> tuple[APIClient, str]:
+        client = APIClient(enforce_csrf_checks=True)
+        resp = client.get(self.csrf_url)
+        self.assertEqual(resp.status_code, status.HTTP_204_NO_CONTENT)
+        return client, resp.cookies["csrftoken"].value
+
+    def _create_patient(
+        self,
+        username: str,
+        email: str,
+        *,
+        verified: bool = False,
+    ) -> User:
+        return User.objects.create_user(
+            username=username,
+            email=email,
+            password="Strong-Password-123!",
+            role_code=RoleCode.PATIENT,
+            is_active=True,
+            is_email_verified=verified,
+        )
+
+    def test_requires_csrf_token(self) -> None:
+        client = APIClient(enforce_csrf_checks=True)
+        resp = client.post(
+            self.resend_url,
+            {"email": "patient@retara.local"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_rejects_invalid_email_format(self) -> None:
+        client, token = self._csrf_client()
+        resp = client.post(
+            self.resend_url,
+            {"email": "not-an-email"},
+            format="json",
+            HTTP_X_CSRFTOKEN=token,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.json()["code"], "validation_error")
+
+    def test_unverified_user_rotates_token_invalidates_old_and_verifies_new(
+        self,
+    ) -> None:
+        user = self._create_patient("resend_user", "resend@retara.local", verified=False)
+        old_token = EmailToken.issue(user, purpose=EmailToken.Purpose.VERIFY)
+
+        client, csrf_token = self._csrf_client()
+        resp = client.post(
+            self.resend_url,
+            {"email": "  RESEND@Retara.Local  "},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf_token,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.json()["code"], "verification_sent")
+
+        # Old unused verify token must be deleted (not marked used_at).
+        self.assertFalse(EmailToken.objects.filter(pk=old_token.pk).exists())
+
+        tokens = EmailToken.objects.filter(
+            user=user,
+            purpose=EmailToken.Purpose.VERIFY,
+            used_at__isnull=True,
+        )
+        self.assertEqual(tokens.count(), 1)
+        new_token = tokens.get()
+        self.assertNotEqual(new_token.token, old_token.token)
+
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["resend@retara.local"])
+        self.assertIn(f"/verify-email?token={new_token.token}", mail.outbox[0].body)
+
+        # Old link returns invalid_token (never token_used).
+        old_resp = self.client.get(f"{self.verify_url}?token={old_token.token}")
+        self.assertEqual(old_resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(old_resp.json()["code"], "invalid_token")
+
+        # New link verifies the account successfully.
+        new_resp = self.client.get(f"{self.verify_url}?token={new_token.token}")
+        self.assertEqual(new_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(new_resp.json()["code"], "email_verified")
+        user.refresh_from_db()
+        self.assertTrue(user.is_email_verified)
+
+    def test_unknown_and_verified_emails_return_neutral_200_without_sending_mail(
+        self,
+    ) -> None:
+        verified_user = self._create_patient(
+            "verified_patient", "verified@retara.local", verified=True
+        )
+        client, csrf_token = self._csrf_client()
+
+        unknown_resp = client.post(
+            self.resend_url,
+            {"email": "missing@retara.local"},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf_token,
+        )
+        verified_resp = client.post(
+            self.resend_url,
+            {"email": "verified@retara.local"},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf_token,
+        )
+
+        self.assertEqual(unknown_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(verified_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(unknown_resp.json(), verified_resp.json())
+        self.assertEqual(unknown_resp.json()["code"], "verification_sent")
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertFalse(EmailToken.objects.filter(user=verified_user).exists())
+
+    def test_email_delivery_failure_rolls_back_and_returns_503(self) -> None:
+        user = self._create_patient(
+            "rollback_user", "rollback@retara.local", verified=False
+        )
+        old_token = EmailToken.issue(user, purpose=EmailToken.Purpose.VERIFY)
+        client, csrf_token = self._csrf_client()
+
+        with patch(
+            "accounts.views.send_mail", side_effect=RuntimeError("SMTP down")
+        ):
+            resp = client.post(
+                self.resend_url,
+                {"email": "rollback@retara.local"},
+                format="json",
+                HTTP_X_CSRFTOKEN=csrf_token,
+            )
+
+        self.assertEqual(resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(resp.json()["code"], "email_delivery_failed")
+        self.assertTrue(EmailToken.objects.filter(pk=old_token.pk).exists())
+        self.assertEqual(
+            EmailToken.objects.filter(
+                user=user, purpose=EmailToken.Purpose.VERIFY
+            ).count(),
+            1,
+        )
+
+    def test_rate_limit_returns_429_with_retry_after_guidance(self) -> None:
+        client, csrf_token = self._csrf_client()
+        throttled = None
+        for idx in range(7):
+            resp = client.post(
+                self.resend_url,
+                {"email": f"limit_{idx}@retara.local"},
+                format="json",
+                HTTP_X_CSRFTOKEN=csrf_token,
+            )
+            if resp.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+                throttled = resp
+                break
+
+        self.assertIsNotNone(throttled)
+        assert throttled is not None
+        body = throttled.json()
+        self.assertEqual(body["code"], "too_many_requests")
+        self.assertIn("Retry-After", throttled)
+        self.assertIn("retry_after", body)
+        self.assertGreater(int(throttled["Retry-After"]), 0)
+        self.assertGreater(int(body["retry_after"]), 0)

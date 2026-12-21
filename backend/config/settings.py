@@ -169,6 +169,7 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "auth_login": "20/min",
         "auth_register": "10/min",
+        "auth_resend_verification": "5/hour",
         "auth_password_reset": "5/hour",
         "auth_change_password": "10/hour",
     },

@@ -1,3 +1,4 @@
+import math
 from typing import Any
 
 from rest_framework import status
@@ -63,11 +64,16 @@ def retara_exception_handler(
         }
     elif isinstance(exc, Throttled):
         response.status_code = status.HTTP_429_TOO_MANY_REQUESTS
-        response.data = {
+        data: dict[str, Any] = {
             "code": "too_many_requests",
-            # Generic on purpose: this handler serves login, register and
-            # password reset, so it must not claim the limit was on sign-in.
+            # Generic on purpose: this handler serves login, register,
+            # resend verification and password reset.
             "message": "Too many requests. Please wait a moment and try again.",
         }
+        if exc.wait is not None:
+            retry_after = math.ceil(exc.wait)
+            data["retry_after"] = retry_after
+            response["Retry-After"] = str(retry_after)
+        response.data = data
 
     return response

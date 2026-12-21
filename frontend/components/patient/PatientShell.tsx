@@ -14,6 +14,7 @@ import styles from "./PatientShell.module.css";
 
 interface PatientShellProps {
   breadcrumb: string;
+  profileName?: string;
   headerSearchValue?: string;
   onHeaderSearchChange?: (value: string) => void;
   children: ReactNode;
@@ -26,6 +27,7 @@ const SIDEBAR_ITEMS = [
   { key: "doctors", label: "Doctors", href: "/dashboard/patient/doctors", live: true },
   { key: "assistant", label: "AI assistant", href: "/dashboard/patient", live: false, badge: "AI" },
   { key: "pharmacy", label: "Pharmacy", href: "/dashboard/patient", live: false },
+  { key: "profile", label: "Profile", href: "/dashboard/patient/profile", live: true },
 ] as const;
 
 const MOBILE_NAV_ITEMS = [
@@ -59,6 +61,13 @@ function SidebarIcon({ itemKey }: { itemKey: string }) {
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
           <path d="M4 2.2H10L12.5 4.7V13.8H4V2.2Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
           <path d="M6 7.5H10.5M6 10.2H10.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+        </svg>
+      );
+    case "profile":
+      return (
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+          <circle cx="8" cy="5" r="3" />
+          <path d="M2.5 14a5.5 4 0 0 1 11 0" strokeLinecap="round" />
         </svg>
       );
     case "doctors":
@@ -97,6 +106,7 @@ function SidebarIcon({ itemKey }: { itemKey: string }) {
 
 export function PatientShell({
   breadcrumb,
+  profileName,
   headerSearchValue,
   onHeaderSearchChange,
   children,
@@ -170,6 +180,7 @@ export function PatientShell({
   }
 
   const effectiveSearch = headerSearchValue ?? localSearch;
+  const displayName = (profileName ?? user.full_name) || user.username;
 
   return (
     <div className={styles.shell}>
@@ -199,16 +210,9 @@ export function PatientShell({
           <nav aria-label="Patient sections">
             <ul className={styles.navList}>
               {SIDEBAR_ITEMS.map((item) => {
-                const isActive =
-                  item.key === "dashboard"
-                    ? pathname === "/dashboard/patient"
-                    : item.key === "screening"
-                      ? pathname.startsWith("/dashboard/patient/screening")
-                      : item.key === "doctors"
-                        ? pathname.startsWith("/dashboard/patient/doctors")
-                        : false;
-
                 if (item.live) {
+                  const isActive = pathname === item.href ||
+                    (item.key !== "dashboard" && pathname.startsWith(`${item.href}/`));
                   return (
                     <li key={item.key}>
                       <Link
@@ -396,12 +400,11 @@ export function PatientShell({
               <span className={styles.topbarDivider} aria-hidden="true" />
 
               <div className={styles.profileGroup}>
-                <div className={styles.profileText}>
-                  <span className={styles.profileName}>
-                    {user.full_name || user.username}
-                  </span>
+                <Link href="/dashboard/patient/profile" className={styles.profileText}
+                  aria-label={`${displayName}, Patient profile`}>
+                  <span className={styles.profileName}>{displayName}</span>
                   <span className={styles.profileRole}>Patient</span>
-                </div>
+                </Link>
                 <button
                   type="button"
                   onClick={() => void handleLogout()}

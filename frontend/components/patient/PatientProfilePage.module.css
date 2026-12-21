@@ -1,0 +1,28 @@
+.value {
+  font-size: 14px;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+output.value {
+  line-height: 42px;
+}
+
+.fieldError {
+  font-size: 13px;
+  color: var(--status-error-text);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.actions button:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}

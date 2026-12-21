@@ -34,6 +34,7 @@ from rest_framework.views import APIView
 from .authentication import EnforceCsrfOnlyAuthentication
 from .exceptions import RetaraAPIError
 from .models import (
+    EMAIL_VERIFICATION_TOKEN_TTL,
     PASSWORD_RESET_TOKEN_TTL,
     AuditLog,
     AvailabilitySlot,
@@ -64,6 +65,7 @@ from .serializers import (
     PasswordResetConfirmSerializer,
     PasswordResetRequestSerializer,
     RegisterSerializer,
+    ResendVerificationEmailSerializer,
     SuperAdminAccountCreateSerializer,
     serialize_clinic_doctor,
     serialize_doctor_profile,
@@ -494,6 +496,83 @@ class VerifyEmailView(APIView):
             {
                 "code": "email_verified",
                 "message": "Your email is verified. You can now sign in.",
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+# Identical for unknown, already-verified, and unverified addresses so the
+# endpoint cannot be used to enumerate accounts.
+RESEND_VERIFICATION_MESSAGE = (
+    "If an unverified account exists for that email, a new verification link "
+    "is on its way. Check your inbox — the link expires in 24 hours."
+)
+
+
+class ResendVerificationEmailView(APIView):
+    """Invalidates unused verify links and emails a fresh 24-hour link."""
+
+    authentication_classes = [EnforceCsrfOnlyAuthentication]
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "auth_resend_verification"
+
+    def post(self, request: Request) -> Response:
+        serializer = ResendVerificationEmailSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        email = serializer.validated_data["email"]
+
+        user = User.objects.filter(email__iexact=email).first()
+        if user is not None and not user.is_email_verified:
+            try:
+                with transaction.atomic():
+                    # Delete unused verify tokens instead of setting used_at so
+                    # old links return invalid_token rather than token_used
+                    # (which VerifyEmailStatus treats as already verified).
+                    EmailToken.objects.filter(
+                        user=user,
+                        purpose=EmailToken.Purpose.VERIFY,
+                        used_at__isnull=True,
+                    ).delete()
+                    token = EmailToken.issue(
+                        user,
+                        purpose=EmailToken.Purpose.VERIFY,
+                        ttl=EMAIL_VERIFICATION_TOKEN_TTL,
+                    )
+                    verification_url = (
+                        f"{settings.FRONTEND_URL.rstrip('/')}"
+                        f"/verify-email?token={token.token}"
+                    )
+                    greeting = user.full_name or user.username
+                    try:
+                        send_mail(
+                            "Verify your Retara account",
+                            (
+                                f"Hi {greeting},\n\n"
+                                "Here is your new link to verify your Retara "
+                                "email address:\n"
+                                f"{verification_url}\n\n"
+                                "This link expires in 24 hours and replaces any "
+                                "previous verification link. If you did not "
+                                "request it, you can ignore this email."
+                            ),
+                            settings.DEFAULT_FROM_EMAIL,
+                            [user.email],
+                            fail_silently=False,
+                        )
+                    except Exception as exc:
+                        raise _EmailDeliveryError() from exc
+            except _EmailDeliveryError as exc:
+                raise RetaraAPIError(
+                    "email_delivery_failed",
+                    "Could not deliver verification email. Please try again later.",
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                ) from exc
+
+        return Response(
+            {
+                "code": "verification_sent",
+                "message": RESEND_VERIFICATION_MESSAGE,
             },
             status=status.HTTP_200_OK,
         )

@@ -1476,6 +1476,80 @@ class PasswordResetTests(APITestCase):
         assert confirm_throttled is not None
         self.assertEqual(confirm_throttled.json()["code"], "too_many_requests")
 
+    def test_confirm_rejects_missing_token_and_missing_password(self) -> None:
+        client, csrf = self._client()
+
+        missing_token = client.post(
+            self.confirm_url,
+            {"password": self.new_password},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(missing_token.status_code, status.HTTP_400_BAD_REQUEST)
+        missing_token_body = missing_token.json()
+        self.assertEqual(missing_token_body["code"], "validation_error")
+        self.assertIn("token", missing_token_body["fields"])
+
+        self._request_reset(client, csrf, self.user.email)
+        token = self._emailed_token()
+        missing_password = client.post(
+            self.confirm_url,
+            {"token": token},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(missing_password.status_code, status.HTTP_400_BAD_REQUEST)
+        missing_password_body = missing_password.json()
+        self.assertEqual(missing_password_body["code"], "validation_error")
+        self.assertIn("password", missing_password_body["fields"])
+
+        # Invalid payloads must not consume the token; a valid confirm still succeeds.
+        confirm = self._confirm(client, csrf, token, self.new_password)
+        self.assertEqual(confirm.status_code, status.HTTP_200_OK)
+
+    def test_password_reset_invalidates_existing_sessions(self) -> None:
+        logged_in_client, logged_in_csrf = self._client()
+        login = logged_in_client.post(
+            reverse("auth-login"),
+            {"identifier": self.user.username, "password": self.old_password},
+            format="json",
+            HTTP_X_CSRFTOKEN=logged_in_csrf,
+        )
+        self.assertEqual(login.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            logged_in_client.get(reverse("auth-me")).status_code,
+            status.HTTP_200_OK,
+        )
+
+        reset_client, reset_csrf = self._client()
+        self._request_reset(reset_client, reset_csrf, self.user.email)
+        token = self._emailed_token()
+        confirm = self._confirm(reset_client, reset_csrf, token, self.new_password)
+        self.assertEqual(confirm.status_code, status.HTTP_200_OK)
+
+        # Password change invalidates existing Django session auth hashes.
+        me_after_reset = logged_in_client.get(reverse("auth-me"))
+        self.assertEqual(me_after_reset.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(me_after_reset.json()["code"], "not_authenticated")
+
+        old_login_client, old_login_csrf = self._client()
+        old_login = old_login_client.post(
+            reverse("auth-login"),
+            {"identifier": self.user.username, "password": self.old_password},
+            format="json",
+            HTTP_X_CSRFTOKEN=old_login_csrf,
+        )
+        self.assertEqual(old_login.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        new_login_client, new_login_csrf = self._client()
+        new_login = new_login_client.post(
+            reverse("auth-login"),
+            {"identifier": self.user.username, "password": self.new_password},
+            format="json",
+            HTTP_X_CSRFTOKEN=new_login_csrf,
+        )
+        self.assertEqual(new_login.status_code, status.HTTP_200_OK)
+
 
 @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
 class PasswordResetConcurrencyTests(APITransactionTestCase):

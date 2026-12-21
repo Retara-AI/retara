@@ -916,6 +916,21 @@ export async function requestPasswordReset(
     }
 
     const err = extractErrorPayload(data);
+
+    if (response.status === 429) {
+      return {
+        ok: false,
+        error: {
+          code: "too_many_requests",
+          status: 429,
+          message:
+            err.message ??
+            "Too many password reset requests right now. Please wait a moment and try again.",
+          retryable: true,
+        },
+      };
+    }
+
     return {
       ok: false,
       error: {
@@ -923,7 +938,7 @@ export async function requestPasswordReset(
         status: response.status,
         message:
           err.message ??
-          "We couldn’t start the password reset right now. Please try again.",
+          "We couldn't start the password reset right now. Please try again.",
         retryable: response.status >= 500,
       },
     };
@@ -933,7 +948,7 @@ export async function requestPasswordReset(
       error: {
         code: "network_error",
         message:
-          "We couldn’t reach the authentication service. Check your connection and try again.",
+          "We couldn't reach the authentication service. Check your connection and try again.",
         retryable: true,
       },
     };
@@ -983,18 +998,50 @@ export async function confirmPasswordReset(
       "weak_password",
       "validation_error",
     ];
+
+    if (response.status === 429) {
+      return {
+        ok: false,
+        error: {
+          code: "too_many_requests",
+          status: 429,
+          message:
+            err.message ??
+            "Too many password reset attempts. Please wait a moment and try again.",
+          retryable: true,
+        },
+      };
+    }
+
+    const code =
+      err.code && knownCodes.includes(err.code as AuthErrorCode)
+        ? (err.code as AuthErrorCode)
+        : response.status === 400
+          ? "validation_error"
+          : "server_error";
+
+    let message =
+      err.message ?? "We couldn't reset your password. Please try again.";
+    if (code === "invalid_token") {
+      message =
+        err.message ??
+        "This password reset link is invalid or incomplete. Request a new one to continue.";
+    } else if (code === "expired_token") {
+      message =
+        err.message ??
+        "This password reset link has expired. Reset links are valid for 1 hour. Request a new one to continue.";
+    } else if (code === "token_used") {
+      message =
+        err.message ??
+        "This password reset link has already been used. Request a new one if you still need to reset your password.";
+    }
+
     return {
       ok: false,
       error: {
-        code:
-          err.code && knownCodes.includes(err.code as AuthErrorCode)
-            ? (err.code as AuthErrorCode)
-            : response.status === 400
-              ? "validation_error"
-              : "server_error",
+        code,
         status: response.status,
-        message:
-          err.message ?? "We couldn’t reset your password. Please try again.",
+        message,
         retryable: response.status >= 500,
       },
     };
@@ -1004,7 +1051,7 @@ export async function confirmPasswordReset(
       error: {
         code: "network_error",
         message:
-          "We couldn’t reach the authentication service. Check your connection and try again.",
+          "We couldn't reach the authentication service. Check your connection and try again.",
         retryable: true,
       },
     };

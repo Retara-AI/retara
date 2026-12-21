@@ -5,7 +5,7 @@ from django.conf import settings
 from rest_framework import serializers
 
 from .exceptions import RetaraAPIError
-from .models import Clinic, Doctor, RoleCode, User
+from .models import Clinic, Doctor, Patient, RoleCode, User
 
 MIN_PASSWORD_LENGTH: int = settings.PASSWORD_MIN_LENGTH
 
@@ -329,6 +329,34 @@ class AvailabilitySlotInputSerializer(serializers.Serializer):
                 "invalid_availability",
                 "Each availability slot must end after it starts.",
             )
+        return attrs
+
+
+class PatientProfileSerializer(serializers.ModelSerializer):
+    full_name = serializers.CharField(source="user.full_name", max_length=150)
+    age = serializers.IntegerField(read_only=True, allow_null=True)
+
+    class Meta:
+        model = Patient
+        fields = ("full_name", "date_of_birth", "age", "gender", "phone", "city")
+
+    def to_internal_value(self, data):
+        # DRF normally silently drops unknown and read-only fields.
+        if isinstance(data, dict):
+            errors = {}
+            for key, value in data.items():
+                field = self.fields.get(key)
+                if field is None or field.read_only:
+                    errors[key] = ["This field cannot be edited."]
+                elif value is not None and not isinstance(value, str):
+                    errors[key] = ["Expected a string."]
+            if errors:
+                raise serializers.ValidationError(errors)
+        return super().to_internal_value(data)
+
+    def validate(self, attrs):
+        if not attrs:
+            raise serializers.ValidationError("Provide at least one profile field.")
         return attrs
 
 

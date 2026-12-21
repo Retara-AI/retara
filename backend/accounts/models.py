@@ -9,6 +9,7 @@ from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.contrib.auth.models import PermissionsMixin
 from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, RegexValidator
 from django.db import models, transaction
 from django.db.models.functions import Lower
 from django.utils import timezone
@@ -372,6 +373,64 @@ class Pharmacy(models.Model):
 
     def __str__(self) -> str:
         return self.name or f"Pharmacy #{self.pk}"
+
+
+class Patient(models.Model):
+    class Gender(models.TextChoices):
+        FEMALE = "female", "Female"
+        MALE = "male", "Male"
+        OTHER = "other", "Other"
+        UNDISCLOSED = "undisclosed", "Undisclosed"
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="patient_profile",
+    )
+    date_of_birth = models.DateField(
+        null=True,
+        blank=True,
+        validators=[
+            MaxValueValidator(timezone.localdate, "Date of birth cannot be in the future.")
+        ],
+    )
+    gender = models.CharField(max_length=11, choices=Gender.choices, blank=True, default="")
+    phone = models.CharField(
+        max_length=30,
+        blank=True,
+        default="",
+        validators=[
+            RegexValidator(
+                r"\A\+?(?:[() -]*[0-9]){7,15}\Z",
+                "Enter 7 to 15 digits with optional spaces, parentheses, hyphens or leading +.",
+            )
+        ],
+    )
+    city = models.CharField(max_length=80, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "patient"
+
+    @property
+    def age(self) -> int | None:
+        born = self.date_of_birth
+        if born is None:
+            return None
+        today = timezone.localdate()
+        return today.year - born.year - ((today.month, today.day) < (born.month, born.day))
+
+    def clean(self) -> None:
+        super().clean()
+        if self.user_id is not None:
+            _validate_user_role(self.user, RoleCode.PATIENT, "user")
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        self.city = self.city.strip()
+        self.phone = self.phone.strip()
+        self.clean()
+        super().save(*args, **kwargs)
 
 
 class Doctor(models.Model):

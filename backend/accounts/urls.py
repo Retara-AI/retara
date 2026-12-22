@@ -81,6 +81,11 @@ urlpatterns = [
         name="clinic-list",
     ),
     path(
+        "patients/me/profile/",
+        views.PatientMeProfileView.as_view(),
+        name="patient-me-profile",
+    ),
+    path(
         "doctors/me/profile/",
         views.DoctorMeProfileView.as_view(),
         name="doctor-me-profile",

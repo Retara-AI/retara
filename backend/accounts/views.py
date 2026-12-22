@@ -42,6 +42,7 @@ from .models import (
     ConsentRecord,
     Doctor,
     EmailToken,
+    Patient,
     Pharmacy,
     RoleCode,
     User,
@@ -64,6 +65,7 @@ from .serializers import (
     LoginSerializer,
     PasswordResetConfirmSerializer,
     PasswordResetRequestSerializer,
+    PatientProfileSerializer,
     RegisterSerializer,
     ResendVerificationEmailSerializer,
     SuperAdminAccountCreateSerializer,
@@ -1259,6 +1261,33 @@ def _resolve_doctor_profile(user: User) -> Doctor:
         "No doctor profile is linked to this account yet. Contact your clinic administrator.",
         status_code=status.HTTP_404_NOT_FOUND,
     )
+
+
+class PatientMeProfileView(APIView):
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted, IsPatient]
+
+    def get(self, request: Request) -> Response:
+        profile = getattr(request.user, "patient_profile", None) or Patient(user=request.user)
+        return Response({"patient": PatientProfileSerializer(profile).data})
+
+    def patch(self, request: Request) -> Response:
+        serializer = PatientProfileSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        name = data.pop("user", None)
+        with transaction.atomic():
+            # Serialize first writes even when the profile row does not exist yet.
+            user = User.objects.select_for_update(of=("self",)).get(pk=request.user.pk)
+            if user.role.code != RoleCode.PATIENT or not user.is_active:
+                raise PermissionDenied()
+            if name:
+                user.full_name = name["full_name"]
+                user.save(update_fields=["full_name", "updated_at"])
+            profile, _ = Patient.objects.update_or_create(user=user, defaults=data)
+            return Response({"patient": PatientProfileSerializer(profile).data})
+
+    def put(self, request: Request) -> Response:
+        return self.patch(request)
 
 
 class DoctorMeProfileView(APIView):

@@ -18,6 +18,7 @@
   position: sticky;
   top: 0;
   height: 100vh;
+  overflow-y: auto;
 }
 
 .sidebarTop {
@@ -328,13 +329,24 @@
 }
 
 .profileText {
+  text-decoration: none;
+  max-width: 16vw;
+  min-height: 40px;
+  justify-content: center;
   display: flex;
   flex-direction: column;
   text-align: left;
   line-height: 1.25;
 }
 
+.profileText:hover .profileName {
+  text-decoration: underline;
+}
+
 .profileName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 13px;
   font-weight: 600;
   color: var(--ink-primary);
@@ -441,7 +453,8 @@
 
   .topbar {
     height: 58px;
-    padding: 0 16px;
+    gap: 6px;
+    padding: 0 10px;
   }
 
   .mobileBrand {
@@ -455,9 +468,21 @@
 
   .breadcrumb,
   .topbarCenter,
-  .topbarDivider,
-  .profileText {
+  .topbarDivider {
     display: none;
+  }
+
+  .profileGroup {
+    gap: 6px;
+  }
+
+  @media (max-width: 410px) {
+    .mobileBrand a > span {
+      display: none;
+    }
+    .profileText {
+      max-width: 22vw;
+    }
   }
 
   .topbarRight {

@@ -63,6 +63,12 @@
   color: var(--status-error-text);
 }
 
+.panelWarning {
+  background-color: var(--status-warning-bg);
+  border: 1px solid var(--status-warning-border);
+  color: var(--status-warning-text);
+}
+
 .panelTitle {
   font-weight: 600;
   font-size: 14px;
@@ -122,6 +128,105 @@
   font-size: 12px;
   line-height: 1.5;
   color: var(--ink-muted);
+}
+
+.resendSection {
+  margin-bottom: 20px;
+  padding: 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-subtle);
+}
+
+.resendHeading {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  margin: 0 0 4px;
+}
+
+.resendCopy {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+  margin: 0 0 14px;
+}
+
+.resendForm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+.input {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-input);
+  background-color: var(--bg-input);
+  color: var(--ink-primary);
+  font-size: 14px;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.input::placeholder {
+  color: var(--ink-placeholder);
+}
+
+.input:hover:not(:disabled) {
+  border-color: var(--border-input-hover);
+}
+
+.input:focus-visible {
+  outline: none;
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 3px var(--accent-primary-ring);
+}
+
+.input:disabled {
+  background-color: var(--bg-input-disabled);
+  cursor: not-allowed;
+}
+
+.resendButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 18px;
+  border: none;
+  border-radius: var(--radius-md);
+  background-color: var(--accent-primary);
+  color: var(--ink-on-accent);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms ease, opacity 150ms ease;
+}
+
+.resendButton:hover:not(:disabled) {
+  background-color: var(--accent-primary-hover);
+}
+
+.resendButton:active:not(:disabled) {
+  background-color: var(--accent-primary-active);
+}
+
+.resendButton:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.resendFeedback {
+  margin-top: 12px;
+  margin-bottom: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {

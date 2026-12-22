@@ -144,6 +144,10 @@ export type VerifyEmailResult =
   | { ok: true; message: string }
   | { ok: false; error: AuthError };
 
+export type ResendVerificationResult =
+  | { ok: true; message: string }
+  | { ok: false; error: AuthError };
+
 export type WorkspaceResult =
   | { ok: true; workspace: Workspace }
   | { ok: false; unauthenticated: true }
@@ -180,6 +184,8 @@ const MOCK_SESSION_COOKIE = "sessionid";
 const MOCK_DELAY_MS = 450;
 
 // Wording must match the backend so the two can never drift apart.
+const RESEND_VERIFICATION_SENT_MESSAGE =
+  "If an unverified account exists for that email, a new verification link is on its way. Check your inbox — the link expires in 24 hours.";
 const PASSWORD_RESET_SENT_MESSAGE =
   "If an account exists for that email, a password reset link is on its way. Check your inbox — the link expires in 1 hour.";
 const PASSWORD_RESET_DONE_MESSAGE =
@@ -347,13 +353,18 @@ function extractErrorPayload(data: unknown): ApiErrorPayload {
     record.errors && typeof record.errors === "object"
       ? (record.errors as Record<string, unknown>)
       : undefined;
+  const rawRetryAfter =
+    typeof record.retry_after_seconds === "number"
+      ? record.retry_after_seconds
+      : typeof record.retry_after === "number"
+        ? record.retry_after
+        : undefined;
   return {
     code: typeof record.code === "string" ? record.code : undefined,
     message: typeof record.message === "string" ? record.message : undefined,
     retry_after_seconds:
-      typeof record.retry_after_seconds === "number" &&
-        Number.isFinite(record.retry_after_seconds)
-        ? Math.max(0, Math.ceil(record.retry_after_seconds))
+      rawRetryAfter !== undefined && Number.isFinite(rawRetryAfter)
+        ? Math.max(0, Math.ceil(rawRetryAfter))
         : undefined,
     errors: rawErrors
       ? {
@@ -874,6 +885,103 @@ export async function verifyEmail(token: string): Promise<VerifyEmailResult> {
         code: "network_error",
         message:
           "We couldn’t reach the verification service. Check your connection and try again.",
+      },
+    };
+  }
+}
+
+function parseRetryAfterHeader(headerValue: string | null): number | undefined {
+  if (!headerValue) return undefined;
+  const numeric = Number(headerValue.trim());
+  if (Number.isFinite(numeric) && numeric >= 0) {
+    return Math.ceil(numeric);
+  }
+  return undefined;
+}
+
+/**
+ * Requests a fresh email-verification link. The backend response is identical
+ * for unknown, already-verified, and unverified addresses.
+ */
+export async function resendVerificationEmail(
+  email: string
+): Promise<ResendVerificationResult> {
+  const trimmedEmail = email.trim();
+
+  if (IS_MOCK_MODE) {
+    await wait(MOCK_DELAY_MS);
+    return { ok: true, message: RESEND_VERIFICATION_SENT_MESSAGE };
+  }
+
+  try {
+    const response = await apiFetch("/api/auth/verify-email/resend/", {
+      method: "POST",
+      body: JSON.stringify({ email: trimmedEmail }),
+      skipUnauthorizedRedirect: true,
+    });
+
+    const data = await parseJsonSafe(response);
+    if (response.ok) {
+      const payload = data as { message?: string } | null;
+      return {
+        ok: true,
+        message: payload?.message ?? RESEND_VERIFICATION_SENT_MESSAGE,
+      };
+    }
+
+    const err = extractErrorPayload(data);
+    const retryAfterSeconds =
+      err.retry_after_seconds ??
+      parseRetryAfterHeader(response.headers.get("Retry-After"));
+
+    if (response.status === 429 || err.code === "too_many_requests") {
+      return {
+        ok: false,
+        error: {
+          code: "too_many_requests",
+          status: 429,
+          retryAfterSeconds,
+          message:
+            err.message ??
+            "Too many requests. Please wait a moment before trying again.",
+          retryable: false,
+        },
+      };
+    }
+
+    if (response.status === 503 || err.code === "email_delivery_failed") {
+      return {
+        ok: false,
+        error: {
+          code: "email_delivery_failed",
+          status: response.status,
+          message:
+            err.message ??
+            "Could not deliver verification email. Please try again later.",
+          retryable: true,
+        },
+      };
+    }
+
+    return {
+      ok: false,
+      error: {
+        code: err.code === "validation_error" ? "validation_error" : "server_error",
+        status: response.status,
+        message:
+          err.message ??
+          "We couldn’t resend the verification email right now. Please try again.",
+        retryable: response.status >= 500,
+      },
+    };
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "network_error",
+        message:
+          "We couldn’t reach the verification service. Check your connection and try again.",
+        retryable: true,
       },
     };
   }

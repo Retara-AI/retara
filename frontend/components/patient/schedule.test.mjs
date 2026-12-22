@@ -17,3 +17,11 @@ test("shows both dates across midnight", () => {
 test("does not invent times for invalid windows", () => {
   assert.equal(formatWindow("", "invalid"), "Time unavailable");
 });
+
+test("local time can move both boundaries to the next day and retain seconds", (t) => {
+  const previous = process.env.TZ;
+  t.after(() => { process.env.TZ = previous; });
+  process.env.TZ = "Asia/Karachi";
+  const text = formatWindow("2027-01-12T20:00:15Z", "2027-01-12T20:30:45Z");
+  assert.match(text, /Jan 13, 2027.*1:00:15.*1:30:45.*AM/);
+});

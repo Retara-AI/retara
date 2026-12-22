@@ -3,6 +3,7 @@ from datetime import timedelta
 from decimal import Decimal
 from io import StringIO
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from django.apps import apps
 from django.conf import settings
@@ -2307,6 +2308,94 @@ class DoctorDetailApiTests(APITestCase):
         blocked = self.client.get(self.url)
         self.assertEqual(blocked.status_code, 403)
         self.assertEqual(blocked.json()["code"], "password_change_required")
+
+    def test_expired_session_cannot_read_detail(self):
+        Session.objects.filter(session_key=self.client.session.session_key).update(
+            expire_date=timezone.now() - timedelta(minutes=1)
+        )
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["code"], "not_authenticated")
+
+    def test_remaining_directory_roles_and_first_login_gate(self):
+        for role in (RoleCode.DOCTOR, RoleCode.PHARMACY_USER, RoleCode.SUPER_ADMIN):
+            with self.subTest(role=role):
+                viewer = User.objects.create_user(
+                    username=f"viewer_{role}",
+                    email=f"viewer_{role}@retara.local",
+                    role_code=role,
+                    is_email_verified=True,
+                    must_change_password=True,
+                )
+                self.client.force_login(viewer)
+                if role != RoleCode.SUPER_ADMIN:
+                    blocked = self.client.get(self.url)
+                    self.assertEqual(blocked.status_code, 403)
+                    self.assertEqual(blocked.json()["code"], "password_change_required")
+                    viewer.must_change_password = False
+                    viewer.save(update_fields=["must_change_password"])
+                response = self.client.get(self.url)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["doctor"]["id"], self.doctor.pk)
+
+    def test_biography_experience_and_unset_fee(self):
+        Doctor.objects.filter(pk=self.other.pk).update(
+            bio="Example specialist biography.", experience_years=8
+        )
+        response = self.client.get(reverse("doctor-detail", args=[self.other.pk]))
+        self.assertEqual(response.status_code, 200)
+        profile = response.json()["doctor"]
+        self.assertEqual(profile["bio"], "Example specialist biography.")
+        self.assertEqual(profile["experience_years"], 8)
+        self.assertIsNone(profile["consultation_fee"])
+        self.assertIsNone(profile["fee"])
+
+    def test_equal_start_times_are_ordered_by_slot_id(self):
+        start = timezone.now() + timedelta(days=1)
+        slots = [
+            AvailabilitySlot.objects.create(
+                doctor=self.doctor, slot_start=start, slot_end=start + timedelta(minutes=minutes)
+            )
+            for minutes in (60, 30)
+        ]
+        windows = self.client.get(self.url).json()["doctor"]["availability"]
+        self.assertEqual([window["id"] for window in windows], [slot.pk for slot in slots])
+
+    def test_filtered_second_page_links_to_selected_doctor(self):
+        url = reverse("doctor-list")
+        filters = {"q": "eye clinic", "name": "example", "specialty": "ret", "city": "lah"}
+        Doctor.objects.filter(pk=self.other.pk).update(
+            full_name="Dr. Different", specialty="Retina", city="Lahore"
+        )
+        ids = [self.doctor.pk]
+        for index in range(10):
+            doctor = Doctor.objects.create(
+                user=User.objects.create_user(
+                    username=f"page_{index}",
+                    email=f"page_{index}@retara.local",
+                    role_code=RoleCode.DOCTOR,
+                ),
+                clinic=self.clinic,
+                full_name=f"Dr. Example {index}",
+                specialty="Retina",
+                city="Lahore",
+            )
+            ids.append(doctor.pk)
+
+        first = self.client.get(url, filters).json()
+        self.assertEqual(first["count"], 11)
+        self.assertEqual([item["id"] for item in first["results"]], ids[:10])
+        self.assertIsNotNone(first["next"])
+        next_page = urlsplit(first["next"])
+        self.assertEqual(next_page.path, url)
+        second = self.client.get(f"{url}?{next_page.query}").json()
+        self.assertIsNotNone(second["previous"])
+        self.assertIsNone(second["next"])
+        self.assertEqual([item["id"] for item in second["results"]], ids[10:])
+        selected = second["results"][0]
+        detail = self.client.get(reverse("doctor-detail", args=[selected["id"]]))
+        self.assertEqual(detail.json()["doctor"], selected)
+        self.assertEqual(self.client.get(url, {**filters, "page": 3}).status_code, 404)
 
 
 class DoctorProfileApiTests(APITestCase):

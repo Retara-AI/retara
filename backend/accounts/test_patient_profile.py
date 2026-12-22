@@ -132,3 +132,128 @@ class PatientProfileTests(APITestCase):
             self.client.patch(self.url, {"full_name": "Changed"}, format="json")
         self.user.refresh_from_db()
         self.assertEqual(self.user.full_name, "Sam Example")
+
+    def test_legacy_first_save_and_name_only_edit_use_account_name(self):
+        User.objects.filter(pk=self.user.pk).update(full_name="")
+        self.assertEqual(self.client.get(self.url).json()["patient"]["full_name"], "")
+        first = self.client.patch(self.url, {"city": "London"}, format="json")
+        self.assertEqual(first.status_code, 200)
+        profile = Patient.objects.get(user=self.user)
+        self.assertEqual(profile.city, "London")
+
+        edited = self.client.patch(self.url, {"full_name": " Pat Example "}, format="json")
+        expected = {**first.json()["patient"], "full_name": "Pat Example"}
+        self.assertEqual(edited.json(), {"patient": expected})
+        self.assertEqual(self.client.get(self.url).json(), edited.json())
+        account = self.client.get(reverse("auth-me")).json()["user"]
+        self.assertEqual(account["full_name"], "Pat Example")
+        self.assertEqual(account["username"], self.user.username)
+        self.assertEqual(Patient.objects.get(user=self.user).pk, profile.pk)
+
+    def test_patch_preserves_omitted_fields_and_clears_optional_text(self):
+        profile = Patient.objects.create(
+            user=self.user, date_of_birth=date(2000, 2, 29), gender="female",
+            phone="+44 20 7946 0123", city="London",
+        )
+        before = self.client.get(self.url).json()["patient"]
+        response = self.client.patch(self.url, {"city": " York "}, format="json")
+        self.assertEqual(response.json()["patient"], {**before, "city": "York"})
+        self.assertEqual(self.client.get(self.url).json(), response.json())
+        response = self.client.patch(self.url, {"city": "", "gender": ""}, format="json")
+        self.assertEqual(response.json()["patient"], {**before, "city": "", "gender": ""})
+        profile.refresh_from_db()
+        self.assertEqual((profile.city, profile.gender), ("", ""))
+        self.assertEqual(profile.phone, before["phone"])
+        self.assertEqual(profile.date_of_birth, date(2000, 2, 29))
+
+    def test_birth_today_and_leap_day_age_on_later_reads(self):
+        today = timezone.localdate().isoformat()
+        response = self.client.patch(self.url, {"date_of_birth": today}, format="json")
+        self.assertEqual(response.json()["patient"]["age"], 0)
+        response = self.client.patch(self.url, {"date_of_birth": "2000-02-29"}, format="json")
+        self.assertEqual(response.status_code, 200)
+        for day, age in [(date(2024, 2, 28), 23), (date(2024, 2, 29), 24),
+                         (date(2024, 3, 1), 24)]:
+            with self.subTest(day=day), patch("accounts.models.timezone.localdate", return_value=day):
+                self.assertEqual(self.client.get(self.url).json()["patient"]["age"], age)
+
+    def test_birth_date_requires_yyyy_mm_dd(self):
+        for value in ("2000-1-1", "2000-1-01", "2000-01-1", "20000101", "2000-W02-1"):
+            with self.subTest(value=value):
+                response = self.client.patch(self.url, {"date_of_birth": value}, format="json")
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("date_of_birth", response.json()["fields"])
+        self.assertFalse(Patient.objects.exists())
+
+    def test_maximum_lengths_and_international_phone_boundaries(self):
+        limits = {"full_name": "A" * 150, "city": "B" * 80, "gender": "male",
+                  "phone": "+" + "-".join("123456789012345")}
+        response = self.client.patch(self.url, limits, format="json")
+        self.assertEqual(response.status_code, 200)
+        saved = self.client.get(self.url).json()["patient"]
+        for key, value in limits.items():
+            self.assertEqual(saved[key], value)
+        for phone in ("1234567", "+44 (20) 7946-0123"):
+            with self.subTest(phone=phone):
+                response = self.client.patch(self.url, {"phone": phone}, format="json")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(Patient.objects.get(user=self.user).phone, phone)
+
+    def test_invalid_edits_preserve_existing_profile_and_account(self):
+        Patient.objects.create(user=self.user, city="York", phone="1234567", gender="female")
+        before = self.client.get(self.url).json()
+        for field, value in [
+            ("phone", "123456"), ("phone", "+" + "1" * 16), ("phone", "1234567-"),
+            ("phone", "123+4567"), ("phone", "+" + " 1" * 15), ("phone", 1234567),
+            ("date_of_birth", "31/12/2000"), ("date_of_birth", ""), ("date_of_birth", False),
+            ("gender", "Female"), ("gender", None), ("phone", None), ("city", None),
+            ("full_name", None),
+        ]:
+            with self.subTest(field=field, value=value):
+                payload = {"full_name": "New Name", "city": "London", field: value}
+                response = self.client.patch(self.url, payload, format="json")
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(field, response.json()["fields"])
+                self.assertEqual(self.client.get(self.url).json(), before)
+
+    def test_malformed_json_non_object_and_unsupported_methods(self):
+        malformed = self.client.patch(self.url, '{"city":', content_type="application/json")
+        self.assertEqual(malformed.status_code, 400)
+        self.assertIn("detail", malformed.json())
+        response = self.client.patch(self.url, [{"city": "York"}], format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("non_field_errors", response.json()["fields"])
+        for method in (self.client.post, self.client.delete):
+            response = method(self.url, {"city": "York"}, format="json")
+            self.assertEqual(response.status_code, 405)
+            self.assertIn("detail", response.json())
+        self.assertFalse(Patient.objects.exists())
+
+    def test_pending_password_change_precedes_role_denial(self):
+        doctor = User.objects.create_user(
+            "pending", "pending@example.test", role_code=RoleCode.DOCTOR, must_change_password=True
+        )
+        self.client.force_login(doctor)
+        response = self.client.patch(self.url, {"city": "York"}, format="json")
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["code"], "password_change_required")
+        self.assertFalse(Patient.objects.exists())
+
+    def test_failure_after_both_updates_rolls_back_existing_records(self):
+        profile = Patient.objects.create(user=self.user, city="York")
+        original_save = Patient.save
+
+        def fail_after_save(instance, *args, **kwargs):
+            original_save(instance, *args, **kwargs)
+            self.assertEqual(Patient.objects.get(pk=profile.pk).city, "London")
+            self.assertEqual(User.objects.get(pk=self.user.pk).full_name, "New Name")
+            raise IntegrityError("Simulated update failure")
+
+        with patch.object(Patient, "save", fail_after_save), self.assertRaisesRegex(
+            IntegrityError, "Simulated update failure"
+        ):
+            self.client.patch(self.url, {"city": "London", "full_name": "New Name"}, format="json")
+        profile.refresh_from_db()
+        self.user.refresh_from_db()
+        self.assertEqual(profile.city, "York")
+        self.assertEqual(self.user.full_name, "Sam Example")

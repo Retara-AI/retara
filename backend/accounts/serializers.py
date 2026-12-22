@@ -1,3 +1,4 @@
+import re
 from decimal import Decimal
 from typing import Any
 
@@ -362,6 +363,9 @@ class PatientProfileSerializer(serializers.ModelSerializer):
                     errors[key] = ["This field cannot be edited."]
                 elif value is not None and not isinstance(value, str):
                     errors[key] = ["Expected a string."]
+                elif key == "date_of_birth" and value is not None:
+                    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+                        errors[key] = ["Enter a date in YYYY-MM-DD format."]
             if errors:
                 raise serializers.ValidationError(errors)
         return super().to_internal_value(data)

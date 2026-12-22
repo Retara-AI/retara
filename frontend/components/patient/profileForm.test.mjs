@@ -27,3 +27,42 @@ test("legacy blank name allows a partial first save", () => {
   assert.deepEqual(prepareProfile(legacy, { ...legacy, phone }, "2026-12-22"),
     { changes: { phone }, errors: {} });
 });
+
+test("first save trims text, accepts today's date and excludes account and derived fields", () => {
+  const initial = {
+    full_name: "Pat Example", date_of_birth: null, age: null, gender: "", phone: "", city: "",
+  };
+  const draft = {
+    full_name: "  Sam Example ", date_of_birth: "2026-12-22", age: 42,
+    gender: "female", phone: " +44 (20) 7946-0123 ", city: " York ", email: "sam@example.test",
+  };
+  assert.deepEqual(prepareProfile(initial, draft, "2026-12-22"), {
+    changes: {
+      full_name: "Sam Example", date_of_birth: "2026-12-22", gender: "female",
+      phone: "+44 (20) 7946-0123", city: "York",
+    },
+    errors: {},
+  });
+});
+
+test("clear all optional fields without overwriting the saved name", () => {
+  const clear = { date_of_birth: null, gender: "", phone: "", city: "" };
+  assert.deepEqual(prepare({ ...clear, phone: " ", city: " " }), { changes: clear, errors: {} });
+});
+
+test("name and city count Unicode characters at the limits", () => {
+  const limits = { full_name: "𐐀".repeat(150), city: "𐐀".repeat(80) };
+  assert.deepEqual(prepare(limits), { changes: limits, errors: {} });
+  const { errors } = prepare({ full_name: limits.full_name + "a", city: limits.city + "b" });
+  assert.deepEqual(Object.keys(errors).sort(), ["city", "full_name"]);
+});
+
+test("phone limits apply separately to digits and formatted length", () => {
+  const maximum = "+" + "123456789012345".split("").join("-");
+  for (const phone of ["1234567", maximum]) {
+    assert.deepEqual(prepare({ phone }), { changes: { phone }, errors: {} });
+  }
+  for (const phone of ["123456", "1".repeat(16), "+ " + maximum.slice(1), "123+4567", "1234567x"]) {
+    assert.ok(prepare({ phone }).errors.phone, phone);
+  }
+});

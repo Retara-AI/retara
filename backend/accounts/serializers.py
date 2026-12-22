@@ -88,6 +88,18 @@ class RegisterSerializer(serializers.Serializer):
         return attrs
 
 
+class ResendVerificationEmailSerializer(serializers.Serializer):
+    """Identifies the account for a fresh verification link. Never reveals existence."""
+
+    email = serializers.EmailField(
+        max_length=254,
+        trim_whitespace=True,
+    )
+
+    def validate_email(self, value: str) -> str:
+        return value.strip().lower()
+
+
 class PasswordResetRequestSerializer(serializers.Serializer):
     """Identifies the account for a reset link. Never reveals whether it exists."""
 

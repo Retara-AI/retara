@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { PublicDoctor } from "@/lib/api/search";
 import styles from "./SearchResultCards.module.css";
 
@@ -5,7 +6,7 @@ interface DoctorResultCardProps {
   doctor: PublicDoctor;
 }
 
-function getInitials(fullName: string): string {
+export function getInitials(fullName: string): string {
   const cleaned = fullName
     .replace(/^dr\.?\s+/i, "")
     .trim();
@@ -103,15 +104,13 @@ export function DoctorResultCard({ doctor }: DoctorResultCardProps) {
       </div>
 
       <div className={styles.cardFooter}>
-        <button
-          type="button"
-          disabled
-          aria-disabled="true"
-          title="Appointment booking opens in Sprint 2"
-          className={styles.unavailableActionBtn}
+        <Link
+          href={`/dashboard/patient/doctors/${doctor.id}`}
+          aria-label={`View profile for ${doctor.full_name || "specialist"}`}
+          className={styles.primaryActionBtn}
         >
-          <span>Booking opens in Sprint 2</span>
-        </button>
+          View profile <span aria-hidden="true">→</span>
+        </Link>
       </div>
     </article>
   );

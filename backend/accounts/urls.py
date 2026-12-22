@@ -76,6 +76,11 @@ urlpatterns = [
         name="doctor-list",
     ),
     path(
+        "doctors/<int:doctor_id>/",
+        views.DoctorDetailView.as_view(),
+        name="doctor-detail",
+    ),
+    path(
         "clinics/",
         views.ClinicListView.as_view(),
         name="clinic-list",

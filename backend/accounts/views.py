@@ -1375,23 +1375,45 @@ def _paginate_directory(
     return paginator.get_paginated_response(items)
 
 
-class DoctorListView(APIView):
-    """Authenticated active-only doctor directory with optional search filters."""
+class BaseDoctorDirectoryView(APIView):
+    """Shared access and visibility rules for directory reads."""
 
     permission_classes = [IsAuthenticated, PasswordChangeCompleted]
 
-    def get(self, request: Request) -> Response:
-        queryset = (
-            Doctor.objects.select_related("user", "clinic")
-            .prefetch_related("availability_slots")
-            .filter(
-                is_active=True,
-                user__is_active=True,
-                clinic__is_active=True,
-                clinic__admin_user__is_active=True,
-            )
-            .order_by("id")
+    def get_queryset(self):
+        return Doctor.objects.select_related("user", "clinic").filter(
+            is_active=True,
+            user__is_active=True,
+            clinic__is_active=True,
+            clinic__admin_user__is_active=True,
         )
+
+
+class DoctorDetailView(BaseDoctorDirectoryView):
+    """Public profile with upcoming scheduled windows."""
+
+    def get(self, request: Request, doctor_id: int) -> Response:
+        upcoming = AvailabilitySlot.objects.filter(slot_start__gte=timezone.now())
+        doctor = (
+            self.get_queryset()
+            .prefetch_related(Prefetch("availability_slots", queryset=upcoming))
+            .filter(pk=doctor_id)
+            .first()
+        )
+        if doctor is None:
+            raise RetaraAPIError(
+                "doctor_profile_not_found",
+                "Doctor profile not found.",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+        return Response({"doctor": serialize_public_doctor(doctor)})
+
+
+class DoctorListView(BaseDoctorDirectoryView):
+    """Authenticated active-only doctor directory with optional search filters."""
+
+    def get(self, request: Request) -> Response:
+        queryset = self.get_queryset().prefetch_related("availability_slots").order_by("id")
 
         query, name, city, specialty = _extract_directory_filters(request)
 

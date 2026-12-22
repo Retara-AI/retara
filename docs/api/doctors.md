@@ -96,3 +96,68 @@ Returns a paginated list (`PAGE_SIZE = 10`) of **only active** doctors (`doctor.
   - `page`: 1-based page number (`404` on invalid or out-of-range page).
 
 See [`docs/api/search.md`](search.md) for the complete `S1-20` / `S1-21` request/response specification, field types, and sample payloads.
+
+---
+
+## 3. Doctor detail (`DISC-02` / `S2-29`)
+
+`GET /api/doctors/<doctor_id>/`
+
+Use the integer `id` returned by doctor search. Any signed-in user who has completed
+the required first-login password change can read this profile.
+
+### Example: `GET /api/doctors/42/` — `200 OK`
+
+```json
+{
+  "doctor": {
+    "id": 42,
+    "full_name": "Dr. Example",
+    "clinic_id": 7,
+    "clinic_name": "Example Eye Clinic",
+    "specialty": "Retina",
+    "city": "Lahore",
+    "consultation_fee": "1250.50",
+    "fee": "1250.50",
+    "experience_years": 8,
+    "bio": "",
+    "availability": [
+      {
+        "id": 91,
+        "slot_start": "2027-01-12T09:00:00+00:00",
+        "slot_end": "2027-01-12T09:30:00+00:00"
+      }
+    ],
+    "is_active": true
+  }
+}
+```
+
+| Field in `doctor` | Meaning |
+| --- | --- |
+| `id`, `full_name` | Public doctor profile ID and display name. |
+| `clinic_id`, `clinic_name` | Linked clinic's ID and display name. |
+| `specialty`, `city` | Specialty and practice city from the doctor profile. |
+| `consultation_fee`, `fee` | Same two-decimal string in both fields, or `null` when unset. |
+| `experience_years`, `bio` | Years of experience (integer or `null`) and profile text. |
+| `availability` | Scheduled windows for this doctor, ordered by start time then ID. Each includes a slot `id` and ISO 8601 `slot_start` and `slot_end` timestamps with UTC offsets. |
+| `is_active` | Always `true` for a visible profile. |
+
+Detail includes windows starting at or after the server's current time when the request
+is processed. Past and already-started windows are excluded. An empty schedule returns
+`200` with `availability: []`. Search continues to list all stored windows.
+**Scheduled windows do not guarantee booking.** This endpoint does not check reservations
+or hold a slot. Confirm timing with the clinic.
+
+### Errors
+
+| HTTP status | `code` | When |
+| --- | --- | --- |
+| `401` | `not_authenticated` | Missing or expired session. |
+| `403` | `password_change_required` | First-login password change is pending. |
+| `404` | `doctor_profile_not_found` | Unknown profile ID, or inactive doctor, doctor account, clinic or Clinic Administrator account. |
+
+All missing and inactive profiles return the same body:
+`{"code":"doctor_profile_not_found","message":"Doctor profile not found."}`
+
+This directory helps users find care. Consult a qualified eye-care professional for medical advice.

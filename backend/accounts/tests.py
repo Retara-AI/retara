@@ -2191,6 +2191,124 @@ class AuditLogModelTests(APITestCase):
         self.assertFalse(admin_instance.has_delete_permission(req, entry))
 
 
+class DoctorDetailApiTests(APITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        def account(name, role):
+            return User.objects.create_user(
+                username=name,
+                email=f"{name}@retara.local",
+                role_code=role,
+                password="Fictional-Only!42",
+                is_email_verified=True,
+            )
+
+        cls.patient = account("detail_patient", RoleCode.PATIENT)
+        cls.admin = account("detail_admin", RoleCode.CLINIC_ADMIN)
+        cls.clinic = Clinic.objects.create(admin_user=cls.admin, name="Example Eye Clinic")
+        cls.other = Doctor.objects.create(
+            user=account("detail_other", RoleCode.DOCTOR), clinic=cls.clinic
+        )
+        cls.user = account("detail_doctor", RoleCode.DOCTOR)
+        cls.doctor = Doctor.objects.create(
+            user=cls.user,
+            clinic=cls.clinic,
+            full_name="Dr. Example",
+            specialty="Retina",
+            city="Lahore",
+            consultation_fee=Decimal("1250.50"),
+            license_number="PRIVATE-EXAMPLE",
+        )
+        cls.url = reverse("doctor-detail", args=[cls.doctor.pk])
+
+    def setUp(self):
+        self.client.force_login(self.patient)
+
+    def test_patient_sees_only_selected_public_profile_and_upcoming_windows(self):
+        now = timezone.now()
+
+        def slot(doctor, minutes):
+            start = now + timedelta(minutes=minutes)
+            return AvailabilitySlot.objects.create(
+                doctor=doctor,
+                slot_start=start,
+                slot_end=start + timedelta(minutes=30),
+            )
+
+        slot(self.other, 60)
+        later = slot(self.doctor, 90)
+        first = slot(self.doctor, 0)
+        past = slot(self.doctor, -60)
+        with patch("accounts.views.timezone.now", return_value=now):
+            response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        expected = {
+            "id": self.doctor.pk,
+            "full_name": "Dr. Example",
+            "clinic_id": self.clinic.pk,
+            "clinic_name": "Example Eye Clinic",
+            "specialty": "Retina",
+            "city": "Lahore",
+            "consultation_fee": "1250.50",
+            "fee": "1250.50",
+            "experience_years": None,
+            "bio": "",
+            "is_active": True,
+            "availability": [
+                {
+                    "id": item.pk,
+                    "slot_start": item.slot_start.isoformat(),
+                    "slot_end": item.slot_end.isoformat(),
+                }
+                for item in (first, later)
+            ],
+        }
+        self.assertEqual(response.json(), {"doctor": expected})
+
+        search = self.client.get(reverse("doctor-list"), {"specialty": "Retina"})
+        self.assertEqual(search.status_code, 200)
+        self.assertEqual(search.json()["count"], 1)
+        result = search.json()["results"][0]
+        self.assertEqual(result["id"], self.doctor.pk)
+        self.assertEqual(
+            [s["id"] for s in result["availability"]], [past.pk, first.pk, later.pk]
+        )
+
+    def test_empty_and_already_started_schedule(self):
+        self.assertEqual(self.client.get(self.url).json()["doctor"]["availability"], [])
+        now = timezone.now()
+        AvailabilitySlot.objects.create(
+            doctor=self.doctor,
+            slot_start=now - timedelta(minutes=5),
+            slot_end=now + timedelta(minutes=25),
+        )
+        self.assertEqual(self.client.get(self.url).json()["doctor"]["availability"], [])
+
+    def test_missing_and_inactive_profiles_are_indistinguishable(self):
+        missing = self.client.get(reverse("doctor-detail", args=[0]))
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(missing.json()["code"], "doctor_profile_not_found")
+        for obj in (self.doctor, self.user, self.clinic, self.admin):
+            with self.subTest(model=obj._meta.label, pk=obj.pk):
+                row = type(obj).objects.filter(pk=obj.pk)
+                row.update(is_active=False)
+                response = self.client.get(self.url)
+                row.update(is_active=True)
+                self.assertEqual(response.status_code, 404)
+                self.assertEqual(response.json(), missing.json())
+
+    def test_directory_access_rules(self):
+        anonymous = APIClient().get(self.url)
+        self.assertEqual(anonymous.status_code, 401)
+        self.assertEqual(anonymous.json()["code"], "not_authenticated")
+        self.client.force_authenticate(user=self.admin)
+        self.assertEqual(self.client.get(self.url).status_code, 200)
+        self.admin.must_change_password = True
+        blocked = self.client.get(self.url)
+        self.assertEqual(blocked.status_code, 403)
+        self.assertEqual(blocked.json()["code"], "password_change_required")
+
+
 class DoctorProfileApiTests(APITestCase):
     me_profile_url = reverse("doctor-me-profile")
     list_url = reverse("doctor-list")

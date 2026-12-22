@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useContext, useEffect, useRef, useState, type FormEvent } from "react";
+import { DirectoryContext, EMPTY_FILTERS } from "./DirectoryContext";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -18,19 +19,7 @@ import styles from "./PatientDirectorySearch.module.css";
 
 type SearchTab = "doctors" | "clinics";
 
-interface FilterDraft {
-  q: string;
-  name: string;
-  specialty: string;
-  city: string;
-}
-
-const EMPTY_FILTERS: FilterDraft = {
-  q: "",
-  name: "",
-  specialty: "",
-  city: "",
-};
+type FilterDraft = typeof EMPTY_FILTERS;
 
 function hasActiveFilters(filters: FilterDraft): boolean {
   return Boolean(
@@ -44,10 +33,12 @@ function hasActiveFilters(filters: FilterDraft): boolean {
 export function PatientDirectorySearch() {
   const router = useRouter();
 
-  const [activeTab, setActiveTab] = useState<SearchTab>("doctors");
-  const [draft, setDraft] = useState<FilterDraft>(EMPTY_FILTERS);
-  const [applied, setApplied] = useState<FilterDraft>(EMPTY_FILTERS);
-  const [page, setPage] = useState(1);
+  const directory = useContext(DirectoryContext);
+  if (!directory) throw new Error("Directory requires the doctors layout");
+  const [activeTab, setActiveTab] = directory.tab;
+  const [draft, setDraft] = directory.draft;
+  const [applied, setApplied] = directory.applied;
+  const [page, setPage] = directory.page;
 
   const [doctors, setDoctors] = useState<PublicDoctor[]>([]);
   const [clinics, setClinics] = useState<PublicClinic[]>([]);
@@ -64,24 +55,17 @@ export function PatientDirectorySearch() {
   // Debounce draft filter changes and reset pagination to page 1.
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      setApplied((prev) => {
-        if (
-          prev.q === draft.q &&
-          prev.name === draft.name &&
-          prev.specialty === draft.specialty &&
-          prev.city === draft.city
-        ) {
-          return prev;
-        }
+      if (draft.q !== applied.q || draft.name !== applied.name ||
+          draft.specialty !== applied.specialty || draft.city !== applied.city) {
         setPage(1);
-        return { ...draft };
-      });
+        setApplied(draft);
+      }
     }, 250);
 
     return () => {
       window.clearTimeout(timer);
     };
-  }, [draft]);
+  }, [draft, applied, setPage, setApplied]);
 
   // Execute search when tab, applied filters, page, or retry nonce changes.
   useEffect(() => {
@@ -163,7 +147,7 @@ export function PatientDirectorySearch() {
     return () => {
       controller.abort();
     };
-  }, [activeTab, applied, page, reloadNonce, router]);
+  }, [activeTab, applied, page, reloadNonce, router, setPage]);
 
   function handleTabChange(nextTab: SearchTab) {
     if (nextTab === activeTab) return;

@@ -194,6 +194,18 @@ async function fetchDirectory<T>(
   }
 }
 
+export async function getDoctorDetail(id: string, signal: AbortSignal): Promise<PublicDoctor | null> {
+  if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) return null;
+  const response = await apiFetch(`/api/doctors/${id}/`, { signal, cache: "no-store" });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error("Could not load doctor profile");
+  const { doctor } = await response.json();
+  if (doctor?.id !== Number(id) || !Array.isArray(doctor.availability)) {
+    throw new Error("Invalid doctor profile");
+  }
+  return doctor;
+}
+
 export function searchDoctors(
   params: DirectorySearchParams,
   signal?: AbortSignal

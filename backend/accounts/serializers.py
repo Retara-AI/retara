@@ -348,19 +348,46 @@ class AvailabilitySlotInputSerializer(serializers.Serializer):
 class PatientProfileSerializer(serializers.ModelSerializer):
     full_name = serializers.CharField(source="user.full_name", max_length=150)
     age = serializers.IntegerField(read_only=True, allow_null=True)
+    diabetes = serializers.BooleanField(required=False, allow_null=True)
+    hypertension = serializers.BooleanField(required=False, allow_null=True)
+    allergies = serializers.CharField(
+        max_length=1000, required=False, allow_blank=True, trim_whitespace=True
+    )
+    medications = serializers.CharField(
+        max_length=1000, required=False, allow_blank=True, trim_whitespace=True
+    )
+    health_notes = serializers.CharField(
+        max_length=2000, required=False, allow_blank=True, trim_whitespace=True
+    )
 
     class Meta:
         model = Patient
-        fields = ("full_name", "date_of_birth", "age", "gender", "phone", "city")
+        fields = (
+            "full_name",
+            "date_of_birth",
+            "age",
+            "gender",
+            "phone",
+            "city",
+            "diabetes",
+            "hypertension",
+            "allergies",
+            "medications",
+            "health_notes",
+        )
 
     def to_internal_value(self, data):
         # DRF normally silently drops unknown and read-only fields.
         if isinstance(data, dict):
             errors = {}
+            bool_fields = {"diabetes", "hypertension"}
             for key, value in data.items():
                 field = self.fields.get(key)
                 if field is None or field.read_only:
                     errors[key] = ["This field cannot be edited."]
+                elif key in bool_fields:
+                    if value is not None and not isinstance(value, bool):
+                        errors[key] = ["Expected a boolean or null."]
                 elif value is not None and not isinstance(value, str):
                     errors[key] = ["Expected a string."]
                 elif key == "date_of_birth" and value is not None:
@@ -374,6 +401,29 @@ class PatientProfileSerializer(serializers.ModelSerializer):
         if not attrs:
             raise serializers.ValidationError("Provide at least one profile field.")
         return attrs
+
+
+class PatientHealthInfoSerializer(serializers.ModelSerializer):
+    """Read-only clinical health summary for authorized doctors."""
+
+    patient_id = serializers.IntegerField(source="id", read_only=True)
+    full_name = serializers.CharField(source="user.full_name", read_only=True)
+    age = serializers.IntegerField(read_only=True, allow_null=True)
+
+    class Meta:
+        model = Patient
+        fields = (
+            "patient_id",
+            "full_name",
+            "age",
+            "gender",
+            "diabetes",
+            "hypertension",
+            "allergies",
+            "medications",
+            "health_notes",
+            "updated_at",
+        )
 
 
 class DoctorProfileUpdateSerializer(_DoctorOptionalProfileSerializer):

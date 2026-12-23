@@ -407,6 +407,11 @@ class Patient(models.Model):
         ],
     )
     city = models.CharField(max_length=80, blank=True, default="")
+    diabetes = models.BooleanField(null=True, blank=True, default=None)
+    hypertension = models.BooleanField(null=True, blank=True, default=None)
+    allergies = models.TextField(blank=True, default="")
+    medications = models.TextField(blank=True, default="")
+    health_notes = models.TextField(blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -429,6 +434,9 @@ class Patient(models.Model):
     def save(self, *args: Any, **kwargs: Any) -> None:
         self.city = self.city.strip()
         self.phone = self.phone.strip()
+        self.allergies = self.allergies.strip()
+        self.medications = self.medications.strip()
+        self.health_notes = self.health_notes.strip()
         self.clean()
         super().save(*args, **kwargs)
 

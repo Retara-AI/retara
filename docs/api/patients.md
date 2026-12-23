@@ -20,6 +20,11 @@ select a different account. Send JSON and the current `X-CSRFToken` on writes.
 | `gender` | `female`, `male`, `other`, `undisclosed`, or `""` to clear. |
 | `phone` | Trimmed string up to 30 characters, 7–15 digits, optional leading `+`, spaces, hyphens and parentheses; end with a digit. `""` clears it. No carrier or ownership verification. |
 | `city` | Trimmed string up to 80 characters. `""` clears it. |
+| `diabetes` | Optional boolean (`true`, `false`, or `null` when unset). |
+| `hypertension` | Optional boolean (`true`, `false`, or `null` when unset). |
+| `allergies` | Optional trimmed string up to 1,000 characters. `""` clears it. |
+| `medications` | Optional trimmed string up to 1,000 characters. `""` clears it. |
+| `health_notes` | Optional trimmed string up to 2,000 characters. `""` clears it. |
 
 Example first PATCH:
 
@@ -33,7 +38,7 @@ Example first PATCH:
 }
 ```
 
-Example response for all three methods (as of 2026-12-21):
+Example response for all three methods (as of 2026-12-23):
 
 ```json
 {
@@ -43,7 +48,12 @@ Example response for all three methods (as of 2026-12-21):
     "age": 26,
     "gender": "undisclosed",
     "phone": "+1 202-555-0147",
-    "city": "Lahore"
+    "city": "Lahore",
+    "diabetes": null,
+    "hypertension": null,
+    "allergies": "",
+    "medications": "",
+    "health_notes": ""
   }
 }
 ```
@@ -71,3 +81,17 @@ sessions, `403 forbidden` for other roles or failed CSRF checks, and
 `403 password_change_required` when the existing first-login gate applies.
 Malformed JSON (`400`) and unsupported methods such as POST or DELETE (`405`)
 use DRF's `detail` response.
+
+---
+
+## Doctor Read-Only Health Information (`PAT-02` / `S2-40`)
+
+`GET /api/doctors/patients/<patient_id>/health-info/`
+
+Returns the patient's optional health information (`patient_id`, `full_name`, `age`, `gender`, `diabetes`, `hypertension`, `allergies`, `medications`, `health_notes`, `updated_at`) for clinical review.
+
+- **Auth**: Session cookie; restricted strictly to `doctor` (`IsAuthenticated`, `PasswordChangeCompleted`, `IsDoctor`).
+  - Unauthenticated → `401 not_authenticated`
+  - Non-`doctor` role (including `patient`, `clinic_admin`, `pharmacy_user`, `super_admin`) → `403 forbidden`
+  - Pending first-login password change → `403 password_change_required`
+  - Unknown or inactive patient → `404 patient_not_found`

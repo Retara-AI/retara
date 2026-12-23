@@ -31,5 +31,37 @@ export function prepareProfile(saved: PatientProfile, draft: PatientProfile, tod
     changes.city = city;
   }
   if (draft.gender !== saved.gender) changes.gender = draft.gender;
+
+  if (draft.diabetes !== saved.diabetes) {
+    changes.diabetes = draft.diabetes;
+  }
+  if (draft.hypertension !== saved.hypertension) {
+    changes.hypertension = draft.hypertension;
+  }
+
+  const allergies = draft.allergies.trim();
+  if (allergies !== saved.allergies) {
+    if ([...allergies].length > 1000) {
+      errors.allergies = ["Enter at most 1,000 characters."];
+    }
+    changes.allergies = allergies;
+  }
+
+  const medications = draft.medications.trim();
+  if (medications !== saved.medications) {
+    if ([...medications].length > 1000) {
+      errors.medications = ["Enter at most 1,000 characters."];
+    }
+    changes.medications = medications;
+  }
+
+  const healthNotes = draft.health_notes.trim();
+  if (healthNotes !== saved.health_notes) {
+    if ([...healthNotes].length > 2000) {
+      errors.health_notes = ["Enter at most 2,000 characters."];
+    }
+    changes.health_notes = healthNotes;
+  }
+
   return { changes, errors };
 }

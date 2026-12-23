@@ -27,6 +27,8 @@ class PatientProfileTests(APITestCase):
         self.assertEqual(response.json(), {"patient": {
             "full_name": "Sam Example", "date_of_birth": None, "age": None,
             "gender": "", "phone": "", "city": "",
+            "diabetes": None, "hypertension": None,
+            "allergies": "", "medications": "", "health_notes": "",
         }})
         self.assertFalse(Patient.objects.exists())
 
@@ -39,6 +41,13 @@ class PatientProfileTests(APITestCase):
         self.assertEqual(response.status_code, 200)
         expected = {key: value.strip() for key, value in payload.items()}
         expected["age"] = timezone.localdate().year - 2000
+        expected.update({
+            "diabetes": None,
+            "hypertension": None,
+            "allergies": "",
+            "medications": "",
+            "health_notes": "",
+        })
         self.assertEqual(response.json(), {"patient": expected})
         self.assertEqual(self.client.get(self.url).json(), response.json())
         self.user.refresh_from_db()

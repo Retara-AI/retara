@@ -99,6 +99,11 @@ Table PATIENT [note: 'DB table: patient. Name comes from USERS.full_name; age is
   gender varchar(11) [not null, default: '', note: 'female, male, other, undisclosed or blank']
   phone varchar(30) [not null, default: '']
   city varchar(80) [not null, default: '']
+  diabetes boolean [null]
+  hypertension boolean [null]
+  allergies text [not null, default: '']
+  medications text [not null, default: '']
+  health_notes text [not null, default: '']
   created_at timestamptz [not null]
   updated_at timestamptz [not null]
 }

@@ -21,6 +21,7 @@ interface DoctorShellProps {
 const NAV_ITEMS = [
   { key: "dashboard", label: "Dashboard", href: "/doctor" },
   { key: "profile", label: "Profile & schedule", href: "/doctor/profile" },
+  { key: "availability", label: "Availability slots", href: "/doctor/availability" },
   { key: "consultations", label: "Consultations", href: "/doctor/consultations" },
   { key: "patients", label: "Patients", href: "/doctor/patients" },
   { key: "records", label: "Records", href: "/doctor/records" },
@@ -42,6 +43,13 @@ function NavIcon({ itemKey }: { itemKey: (typeof NAV_ITEMS)[number]["key"] | "se
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
           <rect x="2.5" y="3" width="11" height="10.5" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
           <path d="M5 1.8V4.2M11 1.8V4.2M2.5 6.2H13.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+        </svg>
+      );
+    case "availability":
+      return (
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <circle cx="8" cy="8" r="5.8" stroke="currentColor" strokeWidth="1.4" />
+          <path d="M8 4.8V8L10.3 9.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
         </svg>
       );
     case "consultations":

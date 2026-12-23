@@ -5,6 +5,7 @@ import { prepareProfile } from "./profileForm.ts";
 const saved = {
   full_name: "Pat Example", date_of_birth: "2000-04-18", age: 26,
   gender: "other", phone: "+1 202-555-0147", city: "Lahore",
+  diabetes: null, hypertension: null, allergies: "", medications: "", health_notes: "",
 };
 const prepare = (draft) => prepareProfile(saved, { ...saved, ...draft }, "2026-12-22");
 
@@ -31,8 +32,10 @@ test("legacy blank name allows a partial first save", () => {
 test("first save trims text, accepts today's date and excludes account and derived fields", () => {
   const initial = {
     full_name: "Pat Example", date_of_birth: null, age: null, gender: "", phone: "", city: "",
+    diabetes: null, hypertension: null, allergies: "", medications: "", health_notes: "",
   };
   const draft = {
+    ...initial,
     full_name: "  Sam Example ", date_of_birth: "2026-12-22", age: 42,
     gender: "female", phone: " +44 (20) 7946-0123 ", city: " York ", email: "sam@example.test",
   };
@@ -65,4 +68,66 @@ test("phone limits apply separately to digits and formatted length", () => {
   for (const phone of ["123456", "1".repeat(16), "+ " + maximum.slice(1), "123+4567", "1234567x"]) {
     assert.ok(prepare({ phone }).errors.phone, phone);
   }
+});
+
+test("health info fields trim text, allow clearing to null/empty, and validate max lengths", () => {
+  assert.deepEqual(
+    prepare({
+      diabetes: true,
+      hypertension: false,
+      allergies: "  Penicillin  ",
+      medications: "  Metformin  ",
+      health_notes: "  Annual exam  ",
+    }),
+    {
+      changes: {
+        diabetes: true,
+        hypertension: false,
+        allergies: "Penicillin",
+        medications: "Metformin",
+        health_notes: "Annual exam",
+      },
+      errors: {},
+    }
+  );
+
+  const populated = {
+    ...saved,
+    diabetes: true,
+    hypertension: false,
+    allergies: "Penicillin",
+    medications: "Metformin",
+    health_notes: "Annual exam",
+  };
+  assert.deepEqual(
+    prepareProfile(
+      populated,
+      {
+        ...populated,
+        diabetes: null,
+        hypertension: null,
+        allergies: "   ",
+        medications: "",
+        health_notes: " ",
+      },
+      "2026-12-22"
+    ),
+    {
+      changes: {
+        diabetes: null,
+        hypertension: null,
+        allergies: "",
+        medications: "",
+        health_notes: "",
+      },
+      errors: {},
+    }
+  );
+
+  const { errors } = prepare({
+    allergies: "a".repeat(1001),
+    medications: "b".repeat(1001),
+    health_notes: "c".repeat(2001),
+  });
+  assert.deepEqual(Object.keys(errors).sort(), ["allergies", "health_notes", "medications"]);
 });

@@ -19,6 +19,53 @@ const fields = [
   { key: "city", label: "City", type: "text", autoComplete: "address-level2" },
 ] as const;
 
+const booleanHealthFields = [
+  { key: "diabetes", label: "Diabetes status" },
+  { key: "hypertension", label: "Hypertension status" },
+] as const;
+
+const textHealthFields = [
+  {
+    key: "allergies",
+    label: "Allergies",
+    maxLength: 1000,
+    rows: 2,
+    placeholder: "e.g. Penicillin, sulfa drugs, pollen (optional)",
+  },
+  {
+    key: "medications",
+    label: "Current medications",
+    maxLength: 1000,
+    rows: 2,
+    placeholder: "e.g. Metformin 500mg, artificial tears (optional)",
+  },
+  {
+    key: "health_notes",
+    label: "Health notes",
+    maxLength: 2000,
+    rows: 3,
+    placeholder: "Any additional eye or general health context for your doctor (optional)",
+  },
+] as const;
+
+function formatHealthBoolean(value: boolean | null): string {
+  if (value === true) return "Yes";
+  if (value === false) return "No";
+  return "Not specified";
+}
+
+function healthBooleanToSelectValue(value: boolean | null): "" | "true" | "false" {
+  if (value === true) return "true";
+  if (value === false) return "false";
+  return "";
+}
+
+function selectValueToHealthBoolean(value: string): boolean | null {
+  if (value === "true") return true;
+  if (value === "false") return false;
+  return null;
+}
+
 export function PatientProfilePage() {
   const [name, setName] = useState<string>();
   return (
@@ -135,6 +182,37 @@ function Profile({ onSaved }: { onSaved: (name: string) => void }) {
               </div>
             ))}
           </dl>
+
+          <section
+            className={styles.sectionDivider}
+            aria-labelledby="health-info-view-heading"
+          >
+            <div className={styles.sectionHeader}>
+              <h2 id="health-info-view-heading" className={styles.sectionTitle}>
+                Health information
+              </h2>
+            </div>
+            <p className={styles.privacyNote} role="note">
+              All health information fields are optional and visible only to you and
+              authorized doctors.
+            </p>
+            <dl className={form.formGrid}>
+              {booleanHealthFields.map(({ key, label }) => (
+                <div className={form.field} key={key}>
+                  <dt className={form.fieldLabel}>{label}</dt>
+                  <dd className={styles.value}>{formatHealthBoolean(profile[key])}</dd>
+                </div>
+              ))}
+              {textHealthFields.map(({ key, label }) => (
+                <div className={`${form.field} ${form.fieldFull}`} key={key}>
+                  <dt className={form.fieldLabel}>{label}</dt>
+                  <dd className={`${styles.value} ${styles.multilineValue}`}>
+                    {profile[key] ? profile[key] : "Not specified"}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </section>
         </div>
       )}
       {profile && draft && (
@@ -186,6 +264,89 @@ function Profile({ onSaved }: { onSaved: (name: string) => void }) {
               );
             })}
           </div>
+
+          <section
+            className={styles.sectionDivider}
+            aria-labelledby="health-info-edit-heading"
+          >
+            <div className={styles.sectionHeader}>
+              <h2 id="health-info-edit-heading" className={styles.sectionTitle}>
+                Health information
+              </h2>
+            </div>
+            <p className={styles.privacyNote} role="note">
+              All fields below are optional and visible only to you and authorized
+              doctors.
+            </p>
+            <div className={form.formGrid}>
+              {booleanHealthFields.map(({ key, label }) => {
+                const messages = errors[key];
+                return (
+                  <div key={key} className={form.field}>
+                    <label className={form.fieldLabel} htmlFor={key}>{label}</label>
+                    <select
+                      id={key}
+                      name={key}
+                      value={healthBooleanToSelectValue(draft[key])}
+                      disabled={saving}
+                      className={form.input}
+                      aria-invalid={Boolean(messages)}
+                      aria-describedby={messages ? `${key}-error` : undefined}
+                      onChange={(event) => {
+                        setDraft({
+                          ...draft,
+                          [key]: selectValueToHealthBoolean(event.target.value),
+                        });
+                        setErrors({ ...errors, [key]: undefined });
+                        setError("");
+                      }}
+                    >
+                      <option value="">Not specified</option>
+                      <option value="true">Yes</option>
+                      <option value="false">No</option>
+                    </select>
+                    {messages && (
+                      <p role="alert" id={`${key}-error`} className={styles.fieldError}>
+                        {messages.join(" ")}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+
+              {textHealthFields.map(({ key, label, maxLength, rows, placeholder }) => {
+                const messages = errors[key];
+                return (
+                  <div key={key} className={`${form.field} ${form.fieldFull}`}>
+                    <label className={form.fieldLabel} htmlFor={key}>{label}</label>
+                    <textarea
+                      id={key}
+                      name={key}
+                      rows={rows}
+                      maxLength={maxLength}
+                      placeholder={placeholder}
+                      value={draft[key]}
+                      disabled={saving}
+                      className={form.textarea}
+                      aria-invalid={Boolean(messages)}
+                      aria-describedby={messages ? `${key}-error` : undefined}
+                      onChange={(event) => {
+                        setDraft({ ...draft, [key]: event.target.value });
+                        setErrors({ ...errors, [key]: undefined });
+                        setError("");
+                      }}
+                    />
+                    {messages && (
+                      <p role="alert" id={`${key}-error`} className={styles.fieldError}>
+                        {messages.join(" ")}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
           <div className={styles.actions}>
             <button type="button" className={form.secondaryBtn} disabled={saving} onClick={closeEditor}>
               Cancel

@@ -65,6 +65,7 @@ from .serializers import (
     LoginSerializer,
     PasswordResetConfirmSerializer,
     PasswordResetRequestSerializer,
+    PatientHealthInfoSerializer,
     PatientProfileSerializer,
     RegisterSerializer,
     ResendVerificationEmailSerializer,
@@ -1290,6 +1291,29 @@ class PatientMeProfileView(APIView):
         return self.patch(request)
 
 
+class DoctorPatientHealthInfoView(APIView):
+    """Read-only patient health information restricted to authorized doctors."""
+
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted, IsDoctor]
+
+    def get(self, request: Request, patient_id: int) -> Response:
+        patient = (
+            Patient.objects.select_related("user")
+            .filter(pk=patient_id, user__is_active=True)
+            .first()
+        )
+        if patient is None:
+            raise RetaraAPIError(
+                "patient_not_found",
+                "Patient record not found.",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+        return Response(
+            {"health_info": PatientHealthInfoSerializer(patient).data},
+            status=status.HTTP_200_OK,
+        )
+
+
 class DoctorMeProfileView(APIView):
     """Allows an authenticated doctor to view and update their own profile."""
 
@@ -1351,6 +1375,29 @@ class DoctorMeProfileView(APIView):
 
     def put(self, request: Request) -> Response:
         return self.patch(request)
+
+
+class DoctorPatientHealthInfoView(APIView):
+    """Read-only patient health information restricted to authorized doctors."""
+
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted, IsDoctor]
+
+    def get(self, request: Request, patient_id: int) -> Response:
+        patient = (
+            Patient.objects.select_related("user")
+            .filter(pk=patient_id, user__is_active=True)
+            .first()
+        )
+        if patient is None:
+            raise RetaraAPIError(
+                "patient_not_found",
+                "Patient record not found.",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+        return Response(
+            {"health_info": PatientHealthInfoSerializer(patient).data},
+            status=status.HTTP_200_OK,
+        )
 
 
 def _extract_directory_filters(request: Request) -> tuple[str, str, str, str]:

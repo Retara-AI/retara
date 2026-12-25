@@ -6,7 +6,7 @@ from django.conf import settings
 from rest_framework import serializers
 
 from .exceptions import RetaraAPIError
-from .models import Clinic, Doctor, Patient, RoleCode, User
+from .models import AvailabilitySlot, Clinic, Doctor, Patient, RoleCode, User
 
 MIN_PASSWORD_LENGTH: int = settings.PASSWORD_MIN_LENGTH
 
@@ -337,7 +337,10 @@ class AvailabilitySlotInputSerializer(serializers.Serializer):
     slot_end = serializers.DateTimeField()
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        if attrs["slot_end"] <= attrs["slot_start"]:
+        existing = self.context.get("existing_slot")
+        slot_start = attrs.get("slot_start", getattr(existing, "slot_start", None))
+        slot_end = attrs.get("slot_end", getattr(existing, "slot_end", None))
+        if slot_start is not None and slot_end is not None and slot_end <= slot_start:
             raise RetaraAPIError(
                 "invalid_availability",
                 "Each availability slot must end after it starts.",
@@ -404,15 +407,16 @@ class DoctorProfileUpdateSerializer(_DoctorOptionalProfileSerializer):
         return _normalize_fee_field(attrs)
 
 
+def serialize_availability_slot(slot: AvailabilitySlot) -> dict[str, Any]:
+    return {
+        "id": slot.id,
+        "slot_start": slot.slot_start.isoformat(),
+        "slot_end": slot.slot_end.isoformat(),
+    }
+
+
 def _serialize_availability(doctor: Doctor) -> list[dict[str, Any]]:
-    return [
-        {
-            "id": slot.id,
-            "slot_start": slot.slot_start.isoformat(),
-            "slot_end": slot.slot_end.isoformat(),
-        }
-        for slot in doctor.availability_slots.all()
-    ]
+    return [serialize_availability_slot(slot) for slot in doctor.availability_slots.all()]
 
 
 def serialize_doctor_profile(doctor: Doctor) -> dict[str, Any]:

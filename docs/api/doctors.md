@@ -160,4 +160,71 @@ or hold a slot. Confirm timing with the clinic.
 All missing and inactive profiles return the same body:
 `{"code":"doctor_profile_not_found","message":"Doctor profile not found."}`
 
+---
+
+## 4. Doctor Availability Slot Management (`DOC-07` / `S2-32`)
+
+- `GET /api/doctors/me/slots/`
+- `POST /api/doctors/me/slots/`
+- `PATCH /api/doctors/me/slots/<slot_id>/`
+- `PUT /api/doctors/me/slots/<slot_id>/`
+- `DELETE /api/doctors/me/slots/<slot_id>/`
+
+Allows an authenticated `doctor` user to list, add, edit, and remove individual `AvailabilitySlot` (`availability_slot`) windows without replacing their entire schedule on every mutation. Backward compatible with `DoctorMeProfileView` and `GET /api/doctors/<doctor_id>/`.
+
+- **Auth**: Session cookie (+ `X-CSRFToken` on `POST`/`PATCH`/`PUT`/`DELETE`); restricted to `doctor` (`IsAuthenticated`, `PasswordChangeCompleted`, `IsDoctor`).
+  - Unauthenticated → `401 not_authenticated`
+  - Non-`doctor` role → `403 forbidden`
+  - Pending first-login password change → `403 password_change_required`
+  - Missing or foreign `slot_id` (owned by another doctor) → `404 slot_not_found`
+
+### `GET /api/doctors/me/slots/` — `200 OK`
+
+Returns all slots owned by the authenticated doctor ordered by `slot_start, id`:
+
+```json
+{
+  "slots": [
+    {
+      "id": 12,
+      "slot_start": "2027-01-15T09:00:00+00:00",
+      "slot_end": "2027-01-15T09:30:00+00:00"
+    }
+  ]
+}
+```
+
+### `POST /api/doctors/me/slots/` — `201 Created`
+
+Request body:
+
+```json
+{
+  "slot_start": "2027-01-15T10:00:00Z",
+  "slot_end": "2027-01-15T10:30:00Z"
+}
+```
+
+Response (`201 Created`):
+
+```json
+{
+  "slot": {
+    "id": 13,
+    "slot_start": "2027-01-15T10:00:00+00:00",
+    "slot_end": "2027-01-15T10:30:00+00:00"
+  }
+}
+```
+
+### `PATCH` / `PUT /api/doctors/me/slots/<slot_id>/` — `200 OK`
+
+- `PATCH` supports partial updates (`slot_start` and/or `slot_end`); `PUT` requires both.
+- Validates `slot_end > slot_start` (`400 invalid_availability`) and checks overlap against the doctor's other slots excluding `<slot_id>` (`400 overlapping_availability`).
+- Returns `200 OK` with `{"slot": {"id": ..., "slot_start": "...", "slot_end": "..."}}`.
+
+### `DELETE /api/doctors/me/slots/<slot_id>/` — `204 No Content`
+
+- Deletes the slot if owned by the authenticated doctor and returns `204 No Content` (or `404 slot_not_found` if missing or owned by another doctor).
+
 This directory helps users find care. Consult a qualified eye-care professional for medical advice.

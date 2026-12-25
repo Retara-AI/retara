@@ -1,5 +1,39 @@
 import type { PatientProfile, ProfileChanges, ProfileErrors } from "@/lib/api/patients";
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseIsoDate(value: string): [number, number, number] | null {
+  if (!ISO_DATE_RE.test(value)) return null;
+  const [year, month, day] = value.split("-").map(Number);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  if (
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month - 1 ||
+    parsed.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return [year, month, day];
+}
+
+/**
+ * Mirrors Django's Patient.age calculation (completed years as of local date).
+ * Used strictly for live read-only preview; never sent in PATCH payloads.
+ */
+export function calculateAge(dateOfBirth: string | null, today: string): number | null {
+  if (!dateOfBirth) return null;
+  const born = parseIsoDate(dateOfBirth);
+  const current = parseIsoDate(today);
+  if (!born || !current || dateOfBirth > today) return null;
+  const [bornYear, bornMonth, bornDay] = born;
+  const [todayYear, todayMonth, todayDay] = current;
+  let age = todayYear - bornYear;
+  if (todayMonth < bornMonth || (todayMonth === bornMonth && todayDay < bornDay)) {
+    age -= 1;
+  }
+  return age;
+}
+
 export function prepareProfile(saved: PatientProfile, draft: PatientProfile, today: string) {
   const changes: ProfileChanges = {};
   const errors: ProfileErrors = {};

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { prepareProfile } from "./profileForm.ts";
+import { calculateAge, prepareProfile } from "./profileForm.ts";
 
 const saved = {
   full_name: "Pat Example", date_of_birth: "2000-04-18", age: 26,
@@ -65,4 +65,19 @@ test("phone limits apply separately to digits and formatted length", () => {
   for (const phone of ["123456", "1".repeat(16), "+ " + maximum.slice(1), "123+4567", "1234567x"]) {
     assert.ok(prepare({ phone }).errors.phone, phone);
   }
+});
+
+test("calculateAge computes completed years and rejects invalid or future dates", () => {
+  assert.equal(calculateAge(null, "2026-12-22"), null);
+  assert.equal(calculateAge("", "2026-12-22"), null);
+  assert.equal(calculateAge("2000-04-18", "2026-12-22"), 26);
+  assert.equal(calculateAge("2000-12-23", "2026-12-22"), 25);
+  assert.equal(calculateAge("2000-12-22", "2026-12-22"), 26);
+  assert.equal(calculateAge("2026-12-22", "2026-12-22"), 0);
+  assert.equal(calculateAge("2000-02-29", "2026-02-28"), 25);
+  assert.equal(calculateAge("2000-02-29", "2026-03-01"), 26);
+  assert.equal(calculateAge("2000-02-29", "2024-02-29"), 24);
+  assert.equal(calculateAge("2026-12-23", "2026-12-22"), null);
+  assert.equal(calculateAge("2023-02-29", "2026-12-22"), null);
+  assert.equal(calculateAge("2000-1-1", "2026-12-22"), null);
 });

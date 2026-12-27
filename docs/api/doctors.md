@@ -75,7 +75,7 @@ Allows an authenticated `doctor` user to view and update their profile (`full_na
 }
 ```
 
-- **`400 Bad Request`**: `validation_error` (negative fee, out-of-range experience, oversized strings), `invalid_availability` (`slot_end <= slot_start`), or `overlapping_availability`.
+- **`400 Bad Request`**: `validation_error` (negative fee, out-of-range experience, oversized strings), `invalid_availability` (`slot_end <= slot_start`, past/current `slot_start`, or duration `< 45 minutes`), or `overlapping_availability`.
 
 ---
 

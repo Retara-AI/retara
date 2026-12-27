@@ -1328,10 +1328,7 @@ class DoctorMeSlotListCreateView(APIView):
 
     def post(self, request: Request) -> Response:
         doctor = _resolve_doctor_profile(request.user)
-        serializer = AvailabilitySlotInputSerializer(
-            data=request.data,
-            context={"enforce_slot_rules": True},
-        )
+        serializer = AvailabilitySlotInputSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
@@ -1376,7 +1373,7 @@ class DoctorMeSlotDetailView(APIView):
             serializer = AvailabilitySlotInputSerializer(
                 data=request.data,
                 partial=partial,
-                context={"existing_slot": slot, "enforce_slot_rules": True},
+                context={"existing_slot": slot},
             )
             serializer.is_valid(raise_exception=True)
             data = serializer.validated_data
@@ -1435,7 +1432,15 @@ class DoctorMeProfileView(APIView):
 
     def patch(self, request: Request) -> Response:
         doctor = _resolve_doctor_profile(request.user)
-        serializer = DoctorProfileUpdateSerializer(data=request.data, partial=True)
+        existing_slots = {
+            (slot.slot_start, slot.slot_end)
+            for slot in doctor.availability_slots.all()
+        }
+        serializer = DoctorProfileUpdateSerializer(
+            data=request.data,
+            partial=True,
+            context={"existing_slots": existing_slots},
+        )
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
@@ -1520,10 +1525,7 @@ class DoctorMeSlotListCreateView(APIView):
 
     def post(self, request: Request) -> Response:
         doctor = _resolve_doctor_profile(request.user)
-        serializer = AvailabilitySlotInputSerializer(
-            data=request.data,
-            context={"enforce_slot_rules": True},
-        )
+        serializer = AvailabilitySlotInputSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
@@ -1568,7 +1570,7 @@ class DoctorMeSlotDetailView(APIView):
             serializer = AvailabilitySlotInputSerializer(
                 data=request.data,
                 partial=partial,
-                context={"existing_slot": slot, "enforce_slot_rules": True},
+                context={"existing_slot": slot},
             )
             serializer.is_valid(raise_exception=True)
             data = serializer.validated_data

@@ -41,11 +41,13 @@ Against PostgreSQL 16 (`retara-db`):
 - Add dedicated unit/API tests for `DoctorMeSlotListCreateView` and `DoctorMeSlotDetailView` in `RET-139`.
 
 ## PR Review Follow-Up (2026-12-27)
-- Updated `AvailabilitySlotInputSerializer` (`backend/accounts/serializers.py`) with `MIN_SLOT_DURATION = timedelta(minutes=45)` and `enforce_slot_rules` context flag (enabled on `DoctorMeSlotListCreateView.post` and `DoctorMeSlotDetailView._update_slot` in `backend/accounts/views.py`):
-  - Enforces `slot_start > timezone.now()` (`400 invalid_availability`: `"Availability slot start time must be in the future."`).
-  - Enforces `slot_end - slot_start >= timedelta(minutes=45)` (`400 invalid_availability`: `"Each availability slot must be at least 45 minutes long."`).
-- Updated `docs/api/doctors.md` (Section 4) with the 45-minute minimum duration and future start time rules and examples.
-- Verification:
+- Updated `AvailabilitySlotInputSerializer` (`backend/accounts/serializers.py`) with `MIN_SLOT_DURATION = timedelta(minutes=45)` unconditionally so BOTH `DoctorMeSlotListCreateView` / `DoctorMeSlotDetailView` (`/api/doctors/me/slots/*`) AND `DoctorMeProfileView` (`/api/doctors/me/profile/`) enforce:
+  - `slot_start > timezone.now()` (`400 invalid_availability`: `"Availability slot start time must be in the future."`).
+  - `slot_end - slot_start >= timedelta(minutes=45)` (`400 invalid_availability`: `"Each availability slot must be at least 45 minutes long."`).
+- Updated 3 past/30-min test fixtures in `DoctorProfileApiTests` (`backend/accounts/tests.py`) to `2027-02-20` / `2027-02-21` with `45`-minute slots.
+- Updated `docs/api/doctors.md` (Sections 1 and 4) with the 45-minute minimum duration and future start time rules.
+- Verification (PostgreSQL 16 `retara-db`):
   - `backend\.venv\Scripts\python.exe backend\manage.py check`: `System check identified no issues (0 silenced).`
-  - `backend\.venv\Scripts\python.exe backend\manage.py test accounts.tests.DoctorProfileApiTests accounts.tests.DoctorDetailApiTests accounts.tests.OrganizationAndDoctorModelTests --settings=config.test_settings --verbosity=2`: **`Ran 26 tests in 0.518s — OK`**.
-  - PostgreSQL 16 (`retara-db`, `config.settings`): connection refused (`127.0.0.1:5432`) because Docker Desktop daemon is not running in this session; re-run against PostgreSQL once Docker Desktop is started.
+  - `backend\.venv\Scripts\python.exe backend\manage.py makemigrations --check --dry-run`: `No changes detected`
+  - `backend\.venv\Scripts\python.exe backend\manage.py test accounts.tests.DoctorProfileApiTests accounts.tests.DoctorDetailApiTests accounts.tests.OrganizationAndDoctorModelTests --verbosity=2`: **`Ran 27 tests in 54.714s — OK`**.
+- **Legacy Past-Slot Follow-Up**: Passed `existing_slots` from `DoctorMeProfileView.patch()` into `DoctorProfileUpdateSerializer` context so `AvailabilitySlotInputSerializer` skips the future-start / 45-min check for unchanged pre-existing DB `(slot_start, slot_end)` pairs while strictly enforcing both rules on all new/modified slots (`POST`/`PATCH`/`PUT /api/doctors/me/slots/*` and new/edited entries in `PATCH /api/doctors/me/profile/`). Verified with `test_profile_patch_allows_keeping_or_removing_existing_past_slots`.

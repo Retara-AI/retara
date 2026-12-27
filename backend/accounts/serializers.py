@@ -351,7 +351,12 @@ class AvailabilitySlotInputSerializer(serializers.Serializer):
                     "invalid_availability",
                     "Each availability slot must end after it starts.",
                 )
-            if self.context.get("enforce_slot_rules"):
+            existing_slots = self.context.get("existing_slots")
+            is_unchanged_existing = (
+                existing_slots is not None
+                and (slot_start, slot_end) in existing_slots
+            )
+            if not is_unchanged_existing:
                 if slot_start <= timezone.now():
                     raise RetaraAPIError(
                         "invalid_availability",

@@ -36,6 +36,16 @@ Against PostgreSQL 16 (`retara-db`):
 ## Problems met and how they were fixed
 - None; Django checks and all 26 doctor regression tests passed cleanly on PostgreSQL 16.
 
-## Open issues / next steps
+- Open issues / next steps:
 - Wire the Doctor Workspace time-slots UI (`RET-138`) to `/api/doctors/me/slots/` and `/api/doctors/me/slots/<slot_id>/`.
 - Add dedicated unit/API tests for `DoctorMeSlotListCreateView` and `DoctorMeSlotDetailView` in `RET-139`.
+
+## PR Review Follow-Up (2026-12-27)
+- Updated `AvailabilitySlotInputSerializer` (`backend/accounts/serializers.py`) with `MIN_SLOT_DURATION = timedelta(minutes=45)` and `enforce_slot_rules` context flag (enabled on `DoctorMeSlotListCreateView.post` and `DoctorMeSlotDetailView._update_slot` in `backend/accounts/views.py`):
+  - Enforces `slot_start > timezone.now()` (`400 invalid_availability`: `"Availability slot start time must be in the future."`).
+  - Enforces `slot_end - slot_start >= timedelta(minutes=45)` (`400 invalid_availability`: `"Each availability slot must be at least 45 minutes long."`).
+- Updated `docs/api/doctors.md` (Section 4) with the 45-minute minimum duration and future start time rules and examples.
+- Verification:
+  - `backend\.venv\Scripts\python.exe backend\manage.py check`: `System check identified no issues (0 silenced).`
+  - `backend\.venv\Scripts\python.exe backend\manage.py test accounts.tests.DoctorProfileApiTests accounts.tests.DoctorDetailApiTests accounts.tests.OrganizationAndDoctorModelTests --settings=config.test_settings --verbosity=2`: **`Ran 26 tests in 0.518s — OK`**.
+  - PostgreSQL 16 (`retara-db`, `config.settings`): connection refused (`127.0.0.1:5432`) because Docker Desktop daemon is not running in this session; re-run against PostgreSQL once Docker Desktop is started.

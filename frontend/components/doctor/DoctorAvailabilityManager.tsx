@@ -12,6 +12,34 @@ import {
 import { DoctorShell } from "./DoctorShell";
 import styles from "./DoctorShell.module.css";
 
+const MIN_SLOT_DURATION_MS = 45 * 60 * 1000;
+
+function getTodayLocalDate(): string {
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+function getCurrentLocalTime(): string {
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+}
+
+function formatDurationBadge(slotStart: string, slotEnd: string): string | null {
+  const startMs = Date.parse(slotStart);
+  const endMs = Date.parse(slotEnd);
+  if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) {
+    return null;
+  }
+  const totalMinutes = Math.round((endMs - startMs) / 60000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours === 0) return `${minutes} min`;
+  if (minutes === 0) return `${hours} hr`;
+  return `${hours} hr ${minutes} min`;
+}
+
 function formatSlotRange(slotStart: string, slotEnd: string): {
   dateLabel: string;
   timeLabel: string;
@@ -85,6 +113,20 @@ function buildIsoRange(
     };
   }
 
+  if (start.getTime() <= Date.now()) {
+    return {
+      ok: false,
+      message: "Start time must be in the future.",
+    };
+  }
+
+  if (end.getTime() - start.getTime() < MIN_SLOT_DURATION_MS) {
+    return {
+      ok: false,
+      message: "Each availability slot must be at least 45 minutes long.",
+    };
+  }
+
   return {
     ok: true,
     slot_start: start.toISOString(),
@@ -122,6 +164,10 @@ export function DoctorAvailabilityManager() {
 
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const todayDate = getTodayLocalDate();
+  const currentTime = getCurrentLocalTime();
 
   const fetchSlots = useCallback(async () => {
     setLoading(true);
@@ -191,6 +237,7 @@ export function DoctorAvailabilityManager() {
     }
 
     setSlots((prev) => sortSlots([...prev, result.slot]));
+    setNowMs(Date.now());
     setAddStartTime("");
     setAddEndTime("");
     setActionSuccess("Availability slot added.");
@@ -303,7 +350,7 @@ export function DoctorAvailabilityManager() {
             Add a time slot
           </h2>
           <p className={styles.cardSubtitle}>
-            Overlapping windows are automatically rejected.
+            Slots must start in the future and be at least 45 minutes long.
           </p>
 
           <form onSubmit={handleAddSlot} className={styles.slotComposer} noValidate>
@@ -314,6 +361,7 @@ export function DoctorAvailabilityManager() {
               <input
                 id="add-slot-date"
                 type="date"
+                min={todayDate}
                 value={addDate}
                 onChange={(e) => setAddDate(e.target.value)}
                 className={styles.input}
@@ -330,6 +378,7 @@ export function DoctorAvailabilityManager() {
                 <input
                   id="add-slot-start"
                   type="time"
+                  min={addDate === todayDate ? currentTime : undefined}
                   value={addStartTime}
                   onChange={(e) => setAddStartTime(e.target.value)}
                   className={styles.input}
@@ -345,6 +394,7 @@ export function DoctorAvailabilityManager() {
                 <input
                   id="add-slot-end"
                   type="time"
+                  min={addStartTime || undefined}
                   value={addEndTime}
                   onChange={(e) => setAddEndTime(e.target.value)}
                   className={styles.input}
@@ -353,6 +403,10 @@ export function DoctorAvailabilityManager() {
                 />
               </div>
             </div>
+
+            <p className={styles.slotHelperText}>
+              Minimum duration: 45 minutes. Overlapping slots are rejected.
+            </p>
 
             <button
               type="submit"
@@ -406,6 +460,11 @@ export function DoctorAvailabilityManager() {
                   slot.slot_start,
                   slot.slot_end
                 );
+                const durationLabel = formatDurationBadge(
+                  slot.slot_start,
+                  slot.slot_end
+                );
+                const isUpcoming = Date.parse(slot.slot_start) > nowMs;
                 const isEditing = editingSlotId === slotId;
                 const isConfirmingDelete = confirmDeleteId === slotId;
 
@@ -415,9 +474,23 @@ export function DoctorAvailabilityManager() {
                     className={`${styles.slotItem} ${styles.slotItemColumn}`}
                   >
                     <div className={styles.slotItemHeader}>
-                      <div>
+                      <div className={styles.slotMeta}>
                         <div className={styles.slotTime}>{dateLabel}</div>
                         <div className={styles.slotSub}>{timeLabel}</div>
+                        <div className={styles.slotBadges}>
+                          {durationLabel && (
+                            <span className={styles.durationBadge}>{durationLabel}</span>
+                          )}
+                          <span
+                            className={
+                              isUpcoming
+                                ? styles.statusUpcomingBadge
+                                : styles.statusPastBadge
+                            }
+                          >
+                            {isUpcoming ? "Upcoming" : "Past"}
+                          </span>
+                        </div>
                       </div>
 
                       {typeof slotId === "number" && !isEditing && (
@@ -481,6 +554,7 @@ export function DoctorAvailabilityManager() {
                             <input
                               id={`edit-date-${slotId}`}
                               type="date"
+                              min={todayDate}
                               value={editDate}
                               onChange={(e) => setEditDate(e.target.value)}
                               className={styles.input}
@@ -497,6 +571,7 @@ export function DoctorAvailabilityManager() {
                             <input
                               id={`edit-start-${slotId}`}
                               type="time"
+                              min={editDate === todayDate ? currentTime : undefined}
                               value={editStartTime}
                               onChange={(e) => setEditStartTime(e.target.value)}
                               className={styles.input}
@@ -513,6 +588,7 @@ export function DoctorAvailabilityManager() {
                             <input
                               id={`edit-end-${slotId}`}
                               type="time"
+                              min={editStartTime || undefined}
                               value={editEndTime}
                               onChange={(e) => setEditEndTime(e.target.value)}
                               className={styles.input}

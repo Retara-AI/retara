@@ -39,3 +39,22 @@ From `frontend/`:
 
 ## Open issues / next steps
 - Test `/doctor/availability` interactively against the running `RET-137` backend and add automated tests in `RET-139`.
+
+## PR Review Follow-Up (2026-12-27)
+- **Client-side validation & helper text (`DoctorAvailabilityManager.tsx`)**:
+  - Added `min={todayDate}` on date inputs and `min={date === todayDate ? currentTime : undefined}` / `min={startTime}` on time inputs for both Add and Inline Edit forms.
+  - Added helper text stating slots must start in the future and be at least 45 minutes long.
+  - Enforced `start > now` (`"Start time must be in the future."`) and `end - start >= 45 min` (`"Each availability slot must be at least 45 minutes long."`) in `buildIsoRange()` on both Add and Inline Edit.
+- **UI polish (`DoctorAvailabilityManager.tsx` & `DoctorShell.module.css`)**:
+  - Added duration badges (`45 min`, `1 hr`, `1 hr 30 min`) and `Upcoming` / `Past` status badges on each slot card using pure `nowMs` state (`react-hooks/purity` compliant).
+- **Sidebar navigation (`DoctorShell.tsx`)**:
+  - Renamed `"Profile & schedule"` to `"Profile"` (removing Schedule) and moved `"Profile"` to the end of `NAV_ITEMS` so `"Availability slots"` sits directly above `"Profile"`.
+- **Verification (`frontend/`)**:
+  - `npm run lint`: passed (`0` errors, `0` warnings).
+  - `npx next typegen`: passed (`Types generated successfully`).
+  - `npx tsc --noEmit`: passed (`0` errors).
+  - `NEXT_PUBLIC_LANDING_URL=http://localhost:3001 npm run build`: passed (`29/29` routes emitted).
+- **Duplicate Legacy Widget Removal (`/doctor/profile`)**:
+  - Removed the legacy inline availability add/remove widget, unused slot state/handlers, and `availability` payload submission from `frontend/components/doctor/DoctorProfileForm.tsx` (and updated `frontend/app/doctor/profile/page.tsx` metadata).
+  - Updated `/doctor/profile` heading/subtitle to `"Doctor profile"` / `"Manage your clinical profile and consultation fee."` and replaced the right-hand slot editor with a summary card + `"Manage availability slots →"` link to `/doctor/availability`.
+  - Re-ran `npm run lint`, `npx next typegen`, `npx tsc --noEmit`, and `NEXT_PUBLIC_LANDING_URL=http://localhost:3001 npm run build`: all passed (`0` errors, `29/29` routes).

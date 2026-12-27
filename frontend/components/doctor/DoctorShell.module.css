@@ -742,6 +742,72 @@
   flex-wrap: wrap;
 }
 
+.slotMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.slotBadges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.durationBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background-color: var(--accent-primary-soft, #eef3fd);
+  border: 1px solid var(--status-info-border, #bfdbfe);
+  color: var(--status-info-text, #1e40af);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.statusUpcomingBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background-color: var(--status-success-bg);
+  border: 1px solid var(--status-success-border);
+  color: var(--status-success-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.statusPastBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.slotHelperText {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+  margin: 0;
+}
+
+.cardFooterActions {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
 .emptySlots {
   margin-top: 16px;
   padding: 20px 14px;

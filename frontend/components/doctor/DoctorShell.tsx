@@ -20,11 +20,11 @@ interface DoctorShellProps {
 
 const NAV_ITEMS = [
   { key: "dashboard", label: "Dashboard", href: "/doctor" },
-  { key: "profile", label: "Profile & schedule", href: "/doctor/profile" },
-  { key: "availability", label: "Availability slots", href: "/doctor/availability" },
   { key: "consultations", label: "Consultations", href: "/doctor/consultations" },
   { key: "patients", label: "Patients", href: "/doctor/patients" },
   { key: "records", label: "Records", href: "/doctor/records" },
+  { key: "availability", label: "Availability slots", href: "/doctor/availability" },
+  { key: "profile", label: "Profile", href: "/doctor/profile" },
 ] as const;
 
 function NavIcon({ itemKey }: { itemKey: (typeof NAV_ITEMS)[number]["key"] | "settings" }) {

@@ -2458,12 +2458,12 @@ class DoctorProfileApiTests(APITestCase):
                 "bio": "Retina and diabetic eye care specialist.",
                 "availability": [
                     {
-                        "slot_start": "2026-12-20T09:00:00Z",
-                        "slot_end": "2026-12-20T09:30:00Z",
+                        "slot_start": "2027-02-20T09:00:00Z",
+                        "slot_end": "2027-02-20T09:45:00Z",
                     },
                     {
-                        "slot_start": "2026-12-20T10:00:00Z",
-                        "slot_end": "2026-12-20T10:30:00Z",
+                        "slot_start": "2027-02-20T10:00:00Z",
+                        "slot_end": "2027-02-20T10:45:00Z",
                     },
                 ],
             },
@@ -2569,12 +2569,12 @@ class DoctorProfileApiTests(APITestCase):
             {
                 "availability": [
                     {
-                        "slot_start": "2026-12-20T09:00:00Z",
-                        "slot_end": "2026-12-20T10:00:00Z",
+                        "slot_start": "2027-02-20T09:00:00Z",
+                        "slot_end": "2027-02-20T10:00:00Z",
                     },
                     {
-                        "slot_start": "2026-12-20T09:30:00Z",
-                        "slot_end": "2026-12-20T10:30:00Z",
+                        "slot_start": "2027-02-20T09:30:00Z",
+                        "slot_end": "2027-02-20T10:30:00Z",
                     },
                 ]
             },
@@ -2721,8 +2721,8 @@ class DoctorProfileApiTests(APITestCase):
             {
                 "availability": [
                     {
-                        "slot_start": "2026-12-21T09:00:00Z",
-                        "slot_end": "2026-12-21T09:30:00Z",
+                        "slot_start": "2027-02-21T09:00:00Z",
+                        "slot_end": "2027-02-21T09:45:00Z",
                     }
                 ]
             },
@@ -3021,6 +3021,89 @@ class DoctorAvailabilitySlotApiTests(APITestCase):
         del_own = self.client.delete(self._detail_url(own_slot.id))
         self.assertEqual(del_own.status_code, status.HTTP_204_NO_CONTENT)
         self.assertFalse(AvailabilitySlot.objects.filter(pk=own_slot.id).exists())
+
+    def test_rejects_slots_under_45_minutes_and_past_start_times(self) -> None:
+        self.client.force_authenticate(user=self.doctor_user)
+        now = timezone.now()
+        past_start = (now - timedelta(hours=1)).isoformat()
+        past_end = now.isoformat()
+
+        # POST: under 45 minutes (30 min) -> 400 invalid_availability
+        short_post = self.client.post(
+            self.slots_url,
+            {
+                "slot_start": "2027-02-05T09:00:00Z",
+                "slot_end": "2027-02-05T09:30:00Z",
+            },
+            format="json",
+        )
+        self.assertEqual(short_post.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(short_post.json()["code"], "invalid_availability")
+
+        # POST: past start time -> 400 invalid_availability
+        past_post = self.client.post(
+            self.slots_url,
+            {
+                "slot_start": past_start,
+                "slot_end": past_end,
+            },
+            format="json",
+        )
+        self.assertEqual(past_post.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(past_post.json()["code"], "invalid_availability")
+
+        # POST: exact 45-minute future slot succeeds -> 201
+        valid_post = self.client.post(
+            self.slots_url,
+            {
+                "slot_start": "2027-02-05T09:00:00Z",
+                "slot_end": "2027-02-05T09:45:00Z",
+            },
+            format="json",
+        )
+        self.assertEqual(valid_post.status_code, status.HTTP_201_CREATED)
+        slot_id = valid_post.json()["slot"]["id"]
+
+        # PATCH: under 45 minutes (30 min) -> 400 invalid_availability
+        short_patch = self.client.patch(
+            self._detail_url(slot_id),
+            {"slot_end": "2027-02-05T09:30:00Z"},
+            format="json",
+        )
+        self.assertEqual(short_patch.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(short_patch.json()["code"], "invalid_availability")
+
+        # PUT: under 45 minutes -> 400 invalid_availability
+        short_put = self.client.put(
+            self._detail_url(slot_id),
+            {
+                "slot_start": "2027-02-05T09:00:00Z",
+                "slot_end": "2027-02-05T09:44:00Z",
+            },
+            format="json",
+        )
+        self.assertEqual(short_put.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(short_put.json()["code"], "invalid_availability")
+
+        # PATCH & PUT: past start time -> 400 invalid_availability
+        past_patch = self.client.patch(
+            self._detail_url(slot_id),
+            {"slot_start": past_start},
+            format="json",
+        )
+        self.assertEqual(past_patch.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(past_patch.json()["code"], "invalid_availability")
+
+        past_put = self.client.put(
+            self._detail_url(slot_id),
+            {
+                "slot_start": past_start,
+                "slot_end": past_end,
+            },
+            format="json",
+        )
+        self.assertEqual(past_put.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(past_put.json()["code"], "invalid_availability")
 
 
 @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")

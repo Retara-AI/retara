@@ -46,4 +46,13 @@
 - Initial `test_edit_slot_self_non_collision_overlap_and_ownership` failed comparing `+05:00` string to `+00:00`; fixed to compare parsed timezone-aware `datetime.fromisoformat` objects, after which all `31/31` backend tests passed.
 
 ## Open issues / next steps
-- Reuse these exact verified counts (`31/31` backend tests: `5/5` slot CRUD + `7/7` profile + `9/9` detail + `10/10` models; `4/4` frontend `doctor-slots.test.mjs`) in `RET-159` (`TC-DOC-07` test case table).
+- Reuse these exact verified counts (`32/32` backend tests: `6/6` slot CRUD + `7/7` profile + `9/9` detail + `10/10` models; `5/5` frontend `doctor-slots.test.mjs`) in `RET-159` (`TC-DOC-07` test case table).
+
+## PR Review Follow-Up (2026-12-27)
+- Merged `feat/RET-137-availability-slot-api` into `test/RET-139-test-doctor-time-slots` (per user approval) to bring in the 45-minute minimum duration and future start time validation.
+- Updated `DoctorProfileApiTests` (`backend/accounts/tests.py`) fixtures from `2026-12-20`/`2026-12-21` 30-minute slots to `2027-02-20`/`2027-02-21` 45-minute slots.
+- Added `DoctorAvailabilitySlotApiTests.test_rejects_slots_under_45_minutes_and_past_start_times` (`backend/accounts/tests.py`) asserting `400 invalid_availability` for `< 45 min` and past start times on `POST`, `PATCH`, and `PUT`, and `201 Created` for exact `45`-minute future slots (`6/6` `DoctorAvailabilitySlotApiTests` passing).
+- Added a 5th test in `frontend/tests/doctor-slots.test.mjs` (`createMyDoctorSlot and updateMyDoctorSlot reject <45-min and past-time 400 responses`, `5/5` passing in `465.44ms`).
+- Verified against PostgreSQL 16 (`retara-db`):
+  - `backend\.venv\Scripts\python.exe backend\manage.py test accounts.tests.DoctorAvailabilitySlotApiTests accounts.tests.DoctorProfileApiTests accounts.tests.DoctorDetailApiTests accounts.tests.OrganizationAndDoctorModelTests --verbosity=2`: **`Ran 32 tests in 52.200s — OK`**.
+  - `cd frontend && node --test tests/doctor-slots.test.mjs`: **`5/5` passed (`465.44ms`)**.

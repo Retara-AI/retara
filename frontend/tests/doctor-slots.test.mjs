@@ -178,3 +178,42 @@ test("DoctorAvailabilityManager and DoctorShell expose /doctor/availability with
   assert.match(managerSrc, /Confirm remove/);
   assert.doesNotMatch(managerSrc, /window\.confirm/);
 });
+
+test("createMyDoctorSlot and updateMyDoctorSlot reject <45-min and past-time 400 responses", async () => {
+  const api = loadDoctorsApi(async (_url, init) => {
+    const payload = JSON.parse(init.body);
+    if (payload.slot_start && Date.parse(payload.slot_start) <= Date.now()) {
+      return jsonResponse(400, {
+        code: "invalid_availability",
+        message: "Availability slot start time must be in the future.",
+      });
+    }
+    return jsonResponse(400, {
+      code: "invalid_availability",
+      message: "Each availability slot must be at least 45 minutes long.",
+    });
+  });
+
+  const shortCreate = await api.createMyDoctorSlot({
+    slot_start: "2027-02-05T09:00:00Z",
+    slot_end: "2027-02-05T09:30:00Z",
+  });
+  assert.equal(shortCreate.ok, false);
+  assert.equal(shortCreate.error.code, "invalid_availability");
+  assert.match(shortCreate.error.message, /45 minutes/i);
+
+  const pastCreate = await api.createMyDoctorSlot({
+    slot_start: "2020-01-01T09:00:00Z",
+    slot_end: "2020-01-01T10:00:00Z",
+  });
+  assert.equal(pastCreate.ok, false);
+  assert.equal(pastCreate.error.code, "invalid_availability");
+  assert.match(pastCreate.error.message, /future/i);
+
+  const shortEdit = await api.updateMyDoctorSlot(5, {
+    slot_start: "2027-02-05T09:00:00Z",
+    slot_end: "2027-02-05T09:30:00Z",
+  });
+  assert.equal(shortEdit.ok, false);
+  assert.equal(shortEdit.error.code, "invalid_availability");
+});

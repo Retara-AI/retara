@@ -1432,7 +1432,15 @@ class DoctorMeProfileView(APIView):
 
     def patch(self, request: Request) -> Response:
         doctor = _resolve_doctor_profile(request.user)
-        serializer = DoctorProfileUpdateSerializer(data=request.data, partial=True)
+        existing_slots = {
+            (slot.slot_start, slot.slot_end)
+            for slot in doctor.availability_slots.all()
+        }
+        serializer = DoctorProfileUpdateSerializer(
+            data=request.data,
+            partial=True,
+            context={"existing_slots": existing_slots},
+        )
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 

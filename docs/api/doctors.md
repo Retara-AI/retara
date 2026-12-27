@@ -75,7 +75,7 @@ Allows an authenticated `doctor` user to view and update their profile (`full_na
 }
 ```
 
-- **`400 Bad Request`**: `validation_error` (negative fee, out-of-range experience, oversized strings), `invalid_availability` (`slot_end <= slot_start`), or `overlapping_availability`.
+- **`400 Bad Request`**: `validation_error` (negative fee, out-of-range experience, oversized strings), `invalid_availability` (`slot_end <= slot_start`, past/current `slot_start`, or duration `< 45 minutes`), or `overlapping_availability`.
 
 ---
 
@@ -188,7 +188,7 @@ Returns all slots owned by the authenticated doctor ordered by `slot_start, id`:
     {
       "id": 12,
       "slot_start": "2027-01-15T09:00:00+00:00",
-      "slot_end": "2027-01-15T09:30:00+00:00"
+      "slot_end": "2027-01-15T09:45:00+00:00"
     }
   ]
 }
@@ -201,7 +201,7 @@ Request body:
 ```json
 {
   "slot_start": "2027-01-15T10:00:00Z",
-  "slot_end": "2027-01-15T10:30:00Z"
+  "slot_end": "2027-01-15T10:45:00Z"
 }
 ```
 
@@ -212,15 +212,21 @@ Response (`201 Created`):
   "slot": {
     "id": 13,
     "slot_start": "2027-01-15T10:00:00+00:00",
-    "slot_end": "2027-01-15T10:30:00+00:00"
+    "slot_end": "2027-01-15T10:45:00+00:00"
   }
 }
 ```
 
+- Validates:
+  - `slot_end > slot_start` (`400 invalid_availability`)
+  - `slot_start > timezone.now()` — past or current start times are rejected (`400 invalid_availability`)
+  - `slot_end - slot_start >= 45 minutes` — minimum 45-minute slot duration (`400 invalid_availability`)
+  - No overlap with existing slots for the same doctor (`400 overlapping_availability`)
+
 ### `PATCH` / `PUT /api/doctors/me/slots/<slot_id>/` — `200 OK`
 
 - `PATCH` supports partial updates (`slot_start` and/or `slot_end`); `PUT` requires both.
-- Validates `slot_end > slot_start` (`400 invalid_availability`) and checks overlap against the doctor's other slots excluding `<slot_id>` (`400 overlapping_availability`).
+- Enforces `slot_end > slot_start`, `slot_start > timezone.now()`, minimum 45-minute duration (`400 invalid_availability`), and checks overlap against the doctor's other slots excluding `<slot_id>` (`400 overlapping_availability`).
 - Returns `200 OK` with `{"slot": {"id": ..., "slot_start": "...", "slot_end": "..."}}`.
 
 ### `DELETE /api/doctors/me/slots/<slot_id>/` — `204 No Content`

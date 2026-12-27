@@ -36,6 +36,18 @@ Against PostgreSQL 16 (`retara-db`):
 ## Problems met and how they were fixed
 - None; Django checks and all 26 doctor regression tests passed cleanly on PostgreSQL 16.
 
-## Open issues / next steps
+- Open issues / next steps:
 - Wire the Doctor Workspace time-slots UI (`RET-138`) to `/api/doctors/me/slots/` and `/api/doctors/me/slots/<slot_id>/`.
 - Add dedicated unit/API tests for `DoctorMeSlotListCreateView` and `DoctorMeSlotDetailView` in `RET-139`.
+
+## PR Review Follow-Up (2026-12-27)
+- Updated `AvailabilitySlotInputSerializer` (`backend/accounts/serializers.py`) with `MIN_SLOT_DURATION = timedelta(minutes=45)` unconditionally so BOTH `DoctorMeSlotListCreateView` / `DoctorMeSlotDetailView` (`/api/doctors/me/slots/*`) AND `DoctorMeProfileView` (`/api/doctors/me/profile/`) enforce:
+  - `slot_start > timezone.now()` (`400 invalid_availability`: `"Availability slot start time must be in the future."`).
+  - `slot_end - slot_start >= timedelta(minutes=45)` (`400 invalid_availability`: `"Each availability slot must be at least 45 minutes long."`).
+- Updated 3 past/30-min test fixtures in `DoctorProfileApiTests` (`backend/accounts/tests.py`) to `2027-02-20` / `2027-02-21` with `45`-minute slots.
+- Updated `docs/api/doctors.md` (Sections 1 and 4) with the 45-minute minimum duration and future start time rules.
+- Verification (PostgreSQL 16 `retara-db`):
+  - `backend\.venv\Scripts\python.exe backend\manage.py check`: `System check identified no issues (0 silenced).`
+  - `backend\.venv\Scripts\python.exe backend\manage.py makemigrations --check --dry-run`: `No changes detected`
+  - `backend\.venv\Scripts\python.exe backend\manage.py test accounts.tests.DoctorProfileApiTests accounts.tests.DoctorDetailApiTests accounts.tests.OrganizationAndDoctorModelTests --verbosity=2`: **`Ran 27 tests in 54.714s — OK`**.
+- **Legacy Past-Slot Follow-Up**: Passed `existing_slots` from `DoctorMeProfileView.patch()` into `DoctorProfileUpdateSerializer` context so `AvailabilitySlotInputSerializer` skips the future-start / 45-min check for unchanged pre-existing DB `(slot_start, slot_end)` pairs while strictly enforcing both rules on all new/modified slots (`POST`/`PATCH`/`PUT /api/doctors/me/slots/*` and new/edited entries in `PATCH /api/doctors/me/profile/`). Verified with `test_profile_patch_allows_keeping_or_removing_existing_past_slots`.

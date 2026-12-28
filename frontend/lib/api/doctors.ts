@@ -42,6 +42,7 @@ export type DoctorErrorCode =
   | "not_authenticated"
   | "forbidden"
   | "doctor_profile_not_found"
+  | "slot_not_found"
   | "validation_error"
   | "invalid_availability"
   | "overlapping_availability"
@@ -88,6 +89,7 @@ function extractError(
     "not_authenticated",
     "forbidden",
     "doctor_profile_not_found",
+    "slot_not_found",
     "validation_error",
     "invalid_availability",
     "overlapping_availability",
@@ -188,6 +190,193 @@ export async function updateMyDoctorProfile(
       error: {
         code: "network_error",
         message: "Unable to reach the server to save your changes.",
+      },
+    };
+  }
+}
+
+export interface SlotMutationInput {
+  slot_start: string;
+  slot_end: string;
+}
+
+export type DoctorSlotsListResult =
+  | { ok: true; slots: DoctorAvailabilitySlot[] }
+  | {
+      ok: false;
+      unauthenticated?: true;
+      forbidden?: true;
+      error: DoctorApiError;
+    };
+
+export type DoctorSlotResult =
+  | { ok: true; slot: DoctorAvailabilitySlot }
+  | {
+      ok: false;
+      unauthenticated?: true;
+      forbidden?: true;
+      error: DoctorApiError;
+    };
+
+export type DeleteSlotResult =
+  | { ok: true }
+  | {
+      ok: false;
+      unauthenticated?: true;
+      forbidden?: true;
+      error: DoctorApiError;
+    };
+
+function authFailureOrError(
+  response: Response,
+  data: unknown,
+  fallbackMessage: string
+) {
+  if (response.status === 401) {
+    return {
+      ok: false as const,
+      unauthenticated: true as const,
+      error: extractError(
+        data,
+        401,
+        "Your session has expired. Please sign in again."
+      ),
+    };
+  }
+  if (response.status === 403) {
+    return {
+      ok: false as const,
+      forbidden: true as const,
+      error: extractError(
+        data,
+        403,
+        "Only doctor accounts can manage availability slots."
+      ),
+    };
+  }
+  return {
+    ok: false as const,
+    error: extractError(data, response.status, fallbackMessage),
+  };
+}
+
+export async function listMyDoctorSlots(): Promise<DoctorSlotsListResult> {
+  try {
+    const response = await apiFetch("/api/doctors/me/slots/", {
+      method: "GET",
+      skipUnauthorizedRedirect: true,
+    });
+    const data = await parseJsonSafe(response);
+    if (response.ok) {
+      const slots = (data as { slots?: DoctorAvailabilitySlot[] } | null)?.slots;
+      if (Array.isArray(slots)) {
+        return { ok: true, slots };
+      }
+    }
+    return authFailureOrError(
+      response,
+      data,
+      "Unable to load your availability slots right now."
+    );
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "network_error",
+        message: "Unable to reach the server to load your availability slots.",
+      },
+    };
+  }
+}
+
+export async function createMyDoctorSlot(
+  payload: SlotMutationInput
+): Promise<DoctorSlotResult> {
+  try {
+    const response = await apiFetch("/api/doctors/me/slots/", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      skipUnauthorizedRedirect: true,
+    });
+    const data = await parseJsonSafe(response);
+    if (response.ok) {
+      const slot = (data as { slot?: DoctorAvailabilitySlot } | null)?.slot;
+      if (slot) {
+        return { ok: true, slot };
+      }
+    }
+    return authFailureOrError(
+      response,
+      data,
+      "Unable to add this availability slot."
+    );
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "network_error",
+        message: "Unable to reach the server to add this availability slot.",
+      },
+    };
+  }
+}
+
+export async function updateMyDoctorSlot(
+  slotId: number,
+  payload: Partial<SlotMutationInput>
+): Promise<DoctorSlotResult> {
+  try {
+    const response = await apiFetch(`/api/doctors/me/slots/${slotId}/`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+      skipUnauthorizedRedirect: true,
+    });
+    const data = await parseJsonSafe(response);
+    if (response.ok) {
+      const slot = (data as { slot?: DoctorAvailabilitySlot } | null)?.slot;
+      if (slot) {
+        return { ok: true, slot };
+      }
+    }
+    return authFailureOrError(
+      response,
+      data,
+      "Unable to update this availability slot."
+    );
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "network_error",
+        message: "Unable to reach the server to update this availability slot.",
+      },
+    };
+  }
+}
+
+export async function deleteMyDoctorSlot(
+  slotId: number
+): Promise<DeleteSlotResult> {
+  try {
+    const response = await apiFetch(`/api/doctors/me/slots/${slotId}/`, {
+      method: "DELETE",
+      skipUnauthorizedRedirect: true,
+    });
+    if (response.status === 204 || response.ok) {
+      return { ok: true };
+    }
+    const data = await parseJsonSafe(response);
+    return authFailureOrError(
+      response,
+      data,
+      "Unable to remove this availability slot."
+    );
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "network_error",
+        message: "Unable to reach the server to remove this availability slot.",
       },
     };
   }

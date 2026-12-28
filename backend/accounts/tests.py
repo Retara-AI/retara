@@ -2458,12 +2458,12 @@ class DoctorProfileApiTests(APITestCase):
                 "bio": "Retina and diabetic eye care specialist.",
                 "availability": [
                     {
-                        "slot_start": "2026-12-20T09:00:00Z",
-                        "slot_end": "2026-12-20T09:30:00Z",
+                        "slot_start": "2027-02-20T09:00:00Z",
+                        "slot_end": "2027-02-20T09:45:00Z",
                     },
                     {
-                        "slot_start": "2026-12-20T10:00:00Z",
-                        "slot_end": "2026-12-20T10:30:00Z",
+                        "slot_start": "2027-02-20T10:00:00Z",
+                        "slot_end": "2027-02-20T10:45:00Z",
                     },
                 ],
             },
@@ -2569,12 +2569,12 @@ class DoctorProfileApiTests(APITestCase):
             {
                 "availability": [
                     {
-                        "slot_start": "2026-12-20T09:00:00Z",
-                        "slot_end": "2026-12-20T10:00:00Z",
+                        "slot_start": "2027-02-20T09:00:00Z",
+                        "slot_end": "2027-02-20T10:00:00Z",
                     },
                     {
-                        "slot_start": "2026-12-20T09:30:00Z",
-                        "slot_end": "2026-12-20T10:30:00Z",
+                        "slot_start": "2027-02-20T09:30:00Z",
+                        "slot_end": "2027-02-20T10:30:00Z",
                     },
                 ]
             },
@@ -2721,8 +2721,8 @@ class DoctorProfileApiTests(APITestCase):
             {
                 "availability": [
                     {
-                        "slot_start": "2026-12-21T09:00:00Z",
-                        "slot_end": "2026-12-21T09:30:00Z",
+                        "slot_start": "2027-02-21T09:00:00Z",
+                        "slot_end": "2027-02-21T09:45:00Z",
                     }
                 ]
             },
@@ -2738,6 +2738,372 @@ class DoctorProfileApiTests(APITestCase):
         reload_resp = client.get(self.me_profile_url)
         self.assertEqual(reload_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(len(reload_resp.json()["doctor"]["availability"]), 1)
+
+
+class DoctorAvailabilitySlotApiTests(APITestCase):
+    slots_url = reverse("doctor-me-slots")
+
+    @staticmethod
+    def _detail_url(slot_id: int) -> str:
+        return reverse("doctor-me-slot-detail", kwargs={"slot_id": slot_id})
+
+    def setUp(self) -> None:
+        self.password = "Str0ng-Passw0rd!"
+        self.clinic_admin = User.objects.create_user(
+            username="slot_clinic_admin",
+            email="slot.clinic.admin@retara.local",
+            password=self.password,
+            role_code=RoleCode.CLINIC_ADMIN,
+            is_email_verified=True,
+        )
+        self.clinic = Clinic.objects.create(
+            admin_user=self.clinic_admin,
+            name="Slot Test Eye Clinic",
+            city="Lahore",
+        )
+        self.doctor_user = User.objects.create_user(
+            username="slot_doctor_1",
+            email="slot.doctor1@retara.local",
+            password=self.password,
+            full_name="Dr. Slot One",
+            role_code=RoleCode.DOCTOR,
+            is_email_verified=True,
+        )
+        self.doctor = Doctor.objects.create(
+            user=self.doctor_user,
+            clinic=self.clinic,
+            full_name="Dr. Slot One",
+            specialty="Retina",
+            city="Lahore",
+        )
+        self.other_doctor_user = User.objects.create_user(
+            username="slot_doctor_2",
+            email="slot.doctor2@retara.local",
+            password=self.password,
+            full_name="Dr. Slot Two",
+            role_code=RoleCode.DOCTOR,
+            is_email_verified=True,
+        )
+        self.other_doctor = Doctor.objects.create(
+            user=self.other_doctor_user,
+            clinic=self.clinic,
+            full_name="Dr. Slot Two",
+            specialty="Glaucoma",
+            city="Lahore",
+        )
+        self.patient_user = User.objects.create_user(
+            username="slot_patient",
+            email="slot.patient@retara.local",
+            password=self.password,
+            role_code=RoleCode.PATIENT,
+            is_email_verified=True,
+        )
+
+    def test_authorization_enforcement(self) -> None:
+        anon_get = self.client.get(self.slots_url)
+        self.assertEqual(anon_get.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(anon_get.json()["code"], "not_authenticated")
+
+        anon_post = self.client.post(
+            self.slots_url,
+            {
+                "slot_start": "2027-02-01T09:00:00Z",
+                "slot_end": "2027-02-01T10:00:00Z",
+            },
+            format="json",
+        )
+        self.assertEqual(anon_post.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        self.client.force_authenticate(user=self.patient_user)
+        patient_get = self.client.get(self.slots_url)
+        self.assertEqual(patient_get.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(patient_get.json()["code"], "forbidden")
+
+        patient_post = self.client.post(
+            self.slots_url,
+            {
+                "slot_start": "2027-02-01T09:00:00Z",
+                "slot_end": "2027-02-01T10:00:00Z",
+            },
+            format="json",
+        )
+        self.assertEqual(patient_post.status_code, status.HTTP_403_FORBIDDEN)
+
+        pending_doc = User.objects.create_user(
+            username="slot_pending_doc",
+            email="slot.pending@retara.local",
+            password=self.password,
+            role_code=RoleCode.DOCTOR,
+            is_email_verified=True,
+            must_change_password=True,
+        )
+        self.client.force_authenticate(user=pending_doc)
+        pending_resp = self.client.get(self.slots_url)
+        self.assertEqual(pending_resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(pending_resp.json()["code"], "password_change_required")
+
+    def test_list_returns_only_own_slots_ordered_by_start_and_id(self) -> None:
+        late_slot = AvailabilitySlot.objects.create(
+            doctor=self.doctor,
+            slot_start="2027-02-01T14:00:00Z",
+            slot_end="2027-02-01T15:00:00Z",
+        )
+        early_slot = AvailabilitySlot.objects.create(
+            doctor=self.doctor,
+            slot_start="2027-02-01T09:00:00Z",
+            slot_end="2027-02-01T10:00:00Z",
+        )
+        other_slot = AvailabilitySlot.objects.create(
+            doctor=self.other_doctor,
+            slot_start="2027-02-01T08:00:00Z",
+            slot_end="2027-02-01T09:00:00Z",
+        )
+
+        self.client.force_authenticate(user=self.doctor_user)
+        resp = self.client.get(self.slots_url)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        slots = resp.json()["slots"]
+        self.assertEqual([item["id"] for item in slots], [early_slot.id, late_slot.id])
+        self.assertNotIn(other_slot.id, [item["id"] for item in slots])
+
+    def test_create_slot_validation_and_overlap_rejection(self) -> None:
+        self.client.force_authenticate(user=self.doctor_user)
+
+        created = self.client.post(
+            self.slots_url,
+            {
+                "slot_start": "2027-02-02T09:00:00Z",
+                "slot_end": "2027-02-02T10:00:00Z",
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+        slot_id = created.json()["slot"]["id"]
+        self.assertTrue(AvailabilitySlot.objects.filter(pk=slot_id, doctor=self.doctor).exists())
+
+        # Invalid range (end <= start)
+        invalid = self.client.post(
+            self.slots_url,
+            {
+                "slot_start": "2027-02-02T12:00:00Z",
+                "slot_end": "2027-02-02T11:00:00Z",
+            },
+            format="json",
+        )
+        self.assertEqual(invalid.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(invalid.json()["code"], "invalid_availability")
+
+        # Overlapping slot for the same doctor
+        overlap = self.client.post(
+            self.slots_url,
+            {
+                "slot_start": "2027-02-02T09:30:00Z",
+                "slot_end": "2027-02-02T10:30:00Z",
+            },
+            format="json",
+        )
+        self.assertEqual(overlap.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(overlap.json()["code"], "overlapping_availability")
+
+        # Adjacent slot (end == existing start) is allowed
+        adjacent = self.client.post(
+            self.slots_url,
+            {
+                "slot_start": "2027-02-02T10:00:00Z",
+                "slot_end": "2027-02-02T11:00:00Z",
+            },
+            format="json",
+        )
+        self.assertEqual(adjacent.status_code, status.HTTP_201_CREATED)
+
+    def test_edit_slot_self_non_collision_overlap_and_ownership(self) -> None:
+        slot_a = AvailabilitySlot.objects.create(
+            doctor=self.doctor,
+            slot_start="2027-02-03T09:00:00Z",
+            slot_end="2027-02-03T10:00:00Z",
+        )
+        AvailabilitySlot.objects.create(
+            doctor=self.doctor,
+            slot_start="2027-02-03T11:00:00Z",
+            slot_end="2027-02-03T12:00:00Z",
+        )
+        foreign_slot = AvailabilitySlot.objects.create(
+            doctor=self.other_doctor,
+            slot_start="2027-02-03T09:00:00Z",
+            slot_end="2027-02-03T10:00:00Z",
+        )
+
+        self.client.force_authenticate(user=self.doctor_user)
+
+        # Partial PATCH extending slot_a within its own window (does not collide with itself)
+        self_edit = self.client.patch(
+            self._detail_url(slot_a.id),
+            {"slot_end": "2027-02-03T10:30:00Z"},
+            format="json",
+        )
+        self.assertEqual(self_edit.status_code, status.HTTP_200_OK)
+        from datetime import datetime
+
+        self.assertEqual(
+            datetime.fromisoformat(self_edit.json()["slot"]["slot_end"]),
+            datetime.fromisoformat("2027-02-03T10:30:00+00:00"),
+        )
+
+        # PUT updating both start and end
+        full_put = self.client.put(
+            self._detail_url(slot_a.id),
+            {
+                "slot_start": "2027-02-03T08:30:00Z",
+                "slot_end": "2027-02-03T10:00:00Z",
+            },
+            format="json",
+        )
+        self.assertEqual(full_put.status_code, status.HTTP_200_OK)
+
+        # Invalid range
+        bad_range = self.client.patch(
+            self._detail_url(slot_a.id),
+            {"slot_end": "2027-02-03T08:00:00Z"},
+            format="json",
+        )
+        self.assertEqual(bad_range.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(bad_range.json()["code"], "invalid_availability")
+
+        # Overlap with slot_b (11:00 - 12:00)
+        overlap_edit = self.client.patch(
+            self._detail_url(slot_a.id),
+            {"slot_end": "2027-02-03T11:30:00Z"},
+            format="json",
+        )
+        self.assertEqual(overlap_edit.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(overlap_edit.json()["code"], "overlapping_availability")
+
+        # Ownership & missing slot checks -> 404 slot_not_found
+        foreign_edit = self.client.patch(
+            self._detail_url(foreign_slot.id),
+            {"slot_end": "2027-02-03T10:30:00Z"},
+            format="json",
+        )
+        self.assertEqual(foreign_edit.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(foreign_edit.json()["code"], "slot_not_found")
+
+        missing_edit = self.client.patch(
+            self._detail_url(999999),
+            {"slot_end": "2027-02-03T10:30:00Z"},
+            format="json",
+        )
+        self.assertEqual(missing_edit.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(missing_edit.json()["code"], "slot_not_found")
+
+    def test_delete_slot_and_ownership_checks(self) -> None:
+        own_slot = AvailabilitySlot.objects.create(
+            doctor=self.doctor,
+            slot_start="2027-02-04T09:00:00Z",
+            slot_end="2027-02-04T10:00:00Z",
+        )
+        foreign_slot = AvailabilitySlot.objects.create(
+            doctor=self.other_doctor,
+            slot_start="2027-02-04T09:00:00Z",
+            slot_end="2027-02-04T10:00:00Z",
+        )
+
+        self.client.force_authenticate(user=self.doctor_user)
+
+        del_foreign = self.client.delete(self._detail_url(foreign_slot.id))
+        self.assertEqual(del_foreign.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(del_foreign.json()["code"], "slot_not_found")
+        self.assertTrue(AvailabilitySlot.objects.filter(pk=foreign_slot.id).exists())
+
+        del_missing = self.client.delete(self._detail_url(999999))
+        self.assertEqual(del_missing.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(del_missing.json()["code"], "slot_not_found")
+
+        del_own = self.client.delete(self._detail_url(own_slot.id))
+        self.assertEqual(del_own.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(AvailabilitySlot.objects.filter(pk=own_slot.id).exists())
+
+    def test_rejects_slots_under_45_minutes_and_past_start_times(self) -> None:
+        self.client.force_authenticate(user=self.doctor_user)
+        now = timezone.now()
+        past_start = (now - timedelta(hours=1)).isoformat()
+        past_end = now.isoformat()
+
+        # POST: under 45 minutes (30 min) -> 400 invalid_availability
+        short_post = self.client.post(
+            self.slots_url,
+            {
+                "slot_start": "2027-02-05T09:00:00Z",
+                "slot_end": "2027-02-05T09:30:00Z",
+            },
+            format="json",
+        )
+        self.assertEqual(short_post.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(short_post.json()["code"], "invalid_availability")
+
+        # POST: past start time -> 400 invalid_availability
+        past_post = self.client.post(
+            self.slots_url,
+            {
+                "slot_start": past_start,
+                "slot_end": past_end,
+            },
+            format="json",
+        )
+        self.assertEqual(past_post.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(past_post.json()["code"], "invalid_availability")
+
+        # POST: exact 45-minute future slot succeeds -> 201
+        valid_post = self.client.post(
+            self.slots_url,
+            {
+                "slot_start": "2027-02-05T09:00:00Z",
+                "slot_end": "2027-02-05T09:45:00Z",
+            },
+            format="json",
+        )
+        self.assertEqual(valid_post.status_code, status.HTTP_201_CREATED)
+        slot_id = valid_post.json()["slot"]["id"]
+
+        # PATCH: under 45 minutes (30 min) -> 400 invalid_availability
+        short_patch = self.client.patch(
+            self._detail_url(slot_id),
+            {"slot_end": "2027-02-05T09:30:00Z"},
+            format="json",
+        )
+        self.assertEqual(short_patch.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(short_patch.json()["code"], "invalid_availability")
+
+        # PUT: under 45 minutes -> 400 invalid_availability
+        short_put = self.client.put(
+            self._detail_url(slot_id),
+            {
+                "slot_start": "2027-02-05T09:00:00Z",
+                "slot_end": "2027-02-05T09:44:00Z",
+            },
+            format="json",
+        )
+        self.assertEqual(short_put.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(short_put.json()["code"], "invalid_availability")
+
+        # PATCH & PUT: past start time -> 400 invalid_availability
+        past_patch = self.client.patch(
+            self._detail_url(slot_id),
+            {"slot_start": past_start},
+            format="json",
+        )
+        self.assertEqual(past_patch.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(past_patch.json()["code"], "invalid_availability")
+
+        past_put = self.client.put(
+            self._detail_url(slot_id),
+            {
+                "slot_start": past_start,
+                "slot_end": past_end,
+            },
+            format="json",
+        )
+        self.assertEqual(past_put.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(past_put.json()["code"], "invalid_availability")
 
 
 @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")

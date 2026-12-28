@@ -14,6 +14,7 @@ hooks.deregister();
 const url = "/api/patients/me/profile/";
 const initial = {
   full_name: "Pat Example", date_of_birth: null, age: null, gender: "", phone: "", city: "",
+  diabetes: null, hypertension: null, allergies: "", medications: "", health_notes: "",
 };
 
 test("load uses the current session and bypasses cached profile data", async (t) => {

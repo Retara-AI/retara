@@ -1,12 +1,14 @@
+from datetime import timedelta
 import re
 from decimal import Decimal
 from typing import Any
 
 from django.conf import settings
+from django.utils import timezone
 from rest_framework import serializers
 
 from .exceptions import RetaraAPIError
-from .models import Clinic, Doctor, Patient, RoleCode, User
+from .models import AvailabilitySlot, Clinic, Doctor, Patient, RoleCode, User
 
 MIN_PASSWORD_LENGTH: int = settings.PASSWORD_MIN_LENGTH
 
@@ -332,16 +334,39 @@ class ClinicDoctorCreateSerializer(_DoctorOptionalProfileSerializer):
         return _normalize_fee_field(attrs)
 
 
+MIN_SLOT_DURATION = timedelta(minutes=45)
+
+
 class AvailabilitySlotInputSerializer(serializers.Serializer):
     slot_start = serializers.DateTimeField()
     slot_end = serializers.DateTimeField()
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        if attrs["slot_end"] <= attrs["slot_start"]:
-            raise RetaraAPIError(
-                "invalid_availability",
-                "Each availability slot must end after it starts.",
+        existing = self.context.get("existing_slot")
+        slot_start = attrs.get("slot_start", getattr(existing, "slot_start", None))
+        slot_end = attrs.get("slot_end", getattr(existing, "slot_end", None))
+        if slot_start is not None and slot_end is not None:
+            if slot_end <= slot_start:
+                raise RetaraAPIError(
+                    "invalid_availability",
+                    "Each availability slot must end after it starts.",
+                )
+            existing_slots = self.context.get("existing_slots")
+            is_unchanged_existing = (
+                existing_slots is not None
+                and (slot_start, slot_end) in existing_slots
             )
+            if not is_unchanged_existing:
+                if slot_start <= timezone.now():
+                    raise RetaraAPIError(
+                        "invalid_availability",
+                        "Availability slot start time must be in the future.",
+                    )
+                if slot_end - slot_start < MIN_SLOT_DURATION:
+                    raise RetaraAPIError(
+                        "invalid_availability",
+                        "Each availability slot must be at least 45 minutes long.",
+                    )
         return attrs
 
 
@@ -404,15 +429,16 @@ class DoctorProfileUpdateSerializer(_DoctorOptionalProfileSerializer):
         return _normalize_fee_field(attrs)
 
 
+def serialize_availability_slot(slot: AvailabilitySlot) -> dict[str, Any]:
+    return {
+        "id": slot.id,
+        "slot_start": slot.slot_start.isoformat(),
+        "slot_end": slot.slot_end.isoformat(),
+    }
+
+
 def _serialize_availability(doctor: Doctor) -> list[dict[str, Any]]:
-    return [
-        {
-            "id": slot.id,
-            "slot_start": slot.slot_start.isoformat(),
-            "slot_end": slot.slot_end.isoformat(),
-        }
-        for slot in doctor.availability_slots.all()
-    ]
+    return [serialize_availability_slot(slot) for slot in doctor.availability_slots.all()]
 
 
 def serialize_doctor_profile(doctor: Doctor) -> dict[str, Any]:

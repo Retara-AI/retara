@@ -73,3 +73,20 @@ test("distinguish expired sessions, denied access, invalid responses and offline
   assert.equal(result.ok, false);
   assert.match(result.message, /save.*connection/i);
 });
+
+test("normalizes missing optional health info fields safely", async (t) => {
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({
+      patient: {
+        full_name: "Pat Example",
+        date_of_birth: null,
+        age: null,
+        gender: "",
+        phone: "",
+        city: "",
+      },
+    })
+  );
+  const result = await requestPatientProfile();
+  assert.deepEqual(result, { ok: true, patient: initial });
+});

@@ -26,9 +26,17 @@ export interface ScreeningValidationResponse {
   eye_score: number;
   threshold: number;
   probabilities: ModalityProbabilities;
-  quality_check: "pending_separate_validator";
+  quality_check: "completed" | "not_applicable" | "pending_separate_validator";
+  quality_status: "GOOD" | "USABLE" | "REJECT" | null;
+  quality_label: string | null;
+  quality_accepted: boolean | null;
+  quality_warning: string | null;
+  quality_probabilities: Record<string, number> | null;
+  quality_metrics: Record<string, string | number> | null;
+  quality_reasons: string[];
   screening_eligible: boolean;
   reject_reason: string | null;
+  authenticity_status?: "not_verified";
   routing: ScreeningRoutingResult | null;
   message: string;
 }

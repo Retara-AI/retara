@@ -384,6 +384,17 @@
   border-radius: 999px;
   background-color: var(--status-success-bg);
   color: var(--status-success-text);
+  border: 1px solid var(--status-success-border);
+}
+
+.badgeWarning {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background-color: var(--status-warning-bg);
+  color: var(--status-warning-text);
+  border: 1px solid var(--status-warning-border);
 }
 
 .badgeRejected {
@@ -393,6 +404,177 @@
   border-radius: 999px;
   background-color: var(--status-error-bg);
   color: var(--status-error-text);
+  border: 1px solid var(--status-error-border);
+}
+
+.qualityBannerSuccess {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 13px 15px;
+  border-radius: 10px;
+  border: 1px solid var(--status-success-border);
+  background-color: var(--status-success-bg);
+  color: var(--status-success-text);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.qualityBannerWarning {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 13px 15px;
+  border-radius: 10px;
+  border: 1px solid var(--status-warning-border);
+  background-color: var(--status-warning-bg);
+  color: var(--status-warning-text);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.qualityBannerRejected {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 13px 15px;
+  border-radius: 10px;
+  border: 1px solid var(--status-error-border);
+  background-color: var(--status-error-bg);
+  color: var(--status-error-text);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.reasonList {
+  margin-top: 6px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+}
+
+.processingCard {
+  background-color: var(--bg-page);
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  padding: 24px;
+  box-shadow: var(--shadow-card);
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  gap: 24px;
+  align-items: center;
+}
+
+.scanPreviewBox {
+  position: relative;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  background-color: #0f172a;
+  aspect-ratio: 1 / 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.scanPreviewImg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.88;
+}
+
+.scanLine {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, transparent 0%, #3b82f6 50%, transparent 100%);
+  box-shadow: 0 0 12px rgba(59, 130, 246, 0.75);
+  animation: retaraScanSweep 2.1s ease-in-out infinite;
+}
+
+@keyframes retaraScanSweep {
+  0% {
+    top: 8%;
+    opacity: 0.3;
+  }
+  50% {
+    top: 88%;
+    opacity: 1;
+  }
+  100% {
+    top: 8%;
+    opacity: 0.3;
+  }
+}
+
+.stageList {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.stageItem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-subtle);
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+
+.stageItemActive {
+  border-color: var(--accent-primary);
+  background-color: var(--accent-primary-soft);
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.stageItemDone {
+  border-color: var(--status-success-border);
+  background-color: var(--status-success-bg);
+  color: var(--status-success-text);
+}
+
+.stagePulse {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background-color: var(--accent-primary);
+  animation: retaraPulse 1.2s ease-in-out infinite;
+}
+
+@keyframes retaraPulse {
+  0%,
+  100% {
+    transform: scale(0.9);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1.2);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scanLine,
+  .stagePulse {
+    animation: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .processingCard {
+    grid-template-columns: 1fr;
+  }
 }
 
 .checkList {

@@ -1838,6 +1838,8 @@ class PatientScreeningValidateView(APIView):
                 changes={
                     "modality": payload.get("modality"),
                     "accepted": payload.get("accepted"),
+                    "quality_status": payload.get("quality_status"),
+                    "screening_eligible": payload.get("screening_eligible"),
                     "eye_side": eye_side,
                     "routing_destination": routing.get("selected_destination"),
                     "routing_status": routing.get("routing_status"),

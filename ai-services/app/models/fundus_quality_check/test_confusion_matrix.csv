@@ -1,0 +1,4 @@
+,Predicted_Good,Predicted_Usable,Predicted_Reject
+Actual_Good,1624,28,1
+Actual_Usable,54,306,27
+Actual_Reject,4,58,417

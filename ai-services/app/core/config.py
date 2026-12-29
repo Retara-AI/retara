@@ -28,8 +28,9 @@ class Settings(BaseSettings):
     POSTGRES_PORT: int = 5432
     AI_DATABASE_URL: str | None = None
 
-    # Modality validator ONNX bundle
+    # Modality validator & IQA model bundles
     VALIDATOR_MODEL_DIR: Path = BASE_DIR / "app" / "models" / "retara_validator"
+    FUNDUS_IQA_MODEL_DIR: Path = BASE_DIR / "app" / "models" / "fundus_quality_check"
 
     # Upload & local storage settings
     UPLOAD_STORAGE_DIR: Path = BASE_DIR / "storage" / "uploads"
@@ -65,6 +66,14 @@ class Settings(BaseSettings):
     @property
     def validator_onnx_path(self) -> Path:
         return self.VALIDATOR_MODEL_DIR / "retara_validator.onnx"
+
+    @property
+    def fundus_iqa_onnx_path(self) -> Path:
+        return self.FUNDUS_IQA_MODEL_DIR / "retara_fundus_iqa.onnx"
+
+    @property
+    def fundus_iqa_preprocessing_path(self) -> Path:
+        return self.FUNDUS_IQA_MODEL_DIR / "preprocessing.json"
 
 
 @lru_cache(maxsize=1)

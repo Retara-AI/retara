@@ -1,0 +1,30 @@
+{
+    "input_shape": [
+        "batch_size",
+        3,
+        224,
+        224
+    ],
+    "color_format": "RGB",
+    "padding": "SquarePad with black padding; preserve aspect ratio",
+    "resize": "224x224",
+    "resize_interpolation": "Bicubic",
+    "normalization": {
+        "mean": [
+            0.485,
+            0.456,
+            0.406
+        ],
+        "std": [
+            0.229,
+            0.224,
+            0.225
+        ]
+    },
+    "class_mapping": {
+        "0": "Good",
+        "1": "Usable",
+        "2": "Reject"
+    },
+    "output": "Raw logits; apply softmax to obtain probabilities"
+}

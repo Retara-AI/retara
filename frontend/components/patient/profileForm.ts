@@ -1,5 +1,39 @@
 import type { PatientProfile, ProfileChanges, ProfileErrors } from "@/lib/api/patients";
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseIsoDate(value: string): [number, number, number] | null {
+  if (!ISO_DATE_RE.test(value)) return null;
+  const [year, month, day] = value.split("-").map(Number);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  if (
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month - 1 ||
+    parsed.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return [year, month, day];
+}
+
+/**
+ * Mirrors Django's Patient.age calculation (completed years as of local date).
+ * Used strictly for live read-only preview; never sent in PATCH payloads.
+ */
+export function calculateAge(dateOfBirth: string | null, today: string): number | null {
+  if (!dateOfBirth) return null;
+  const born = parseIsoDate(dateOfBirth);
+  const current = parseIsoDate(today);
+  if (!born || !current || dateOfBirth > today) return null;
+  const [bornYear, bornMonth, bornDay] = born;
+  const [todayYear, todayMonth, todayDay] = current;
+  let age = todayYear - bornYear;
+  if (todayMonth < bornMonth || (todayMonth === bornMonth && todayDay < bornDay)) {
+    age -= 1;
+  }
+  return age;
+}
+
 export function prepareProfile(saved: PatientProfile, draft: PatientProfile, today: string) {
   const changes: ProfileChanges = {};
   const errors: ProfileErrors = {};
@@ -32,31 +66,31 @@ export function prepareProfile(saved: PatientProfile, draft: PatientProfile, tod
   }
   if (draft.gender !== saved.gender) changes.gender = draft.gender;
 
-  if (draft.diabetes !== saved.diabetes) {
-    changes.diabetes = draft.diabetes;
+  if ((draft.diabetes ?? null) !== (saved.diabetes ?? null)) {
+    changes.diabetes = draft.diabetes ?? null;
   }
-  if (draft.hypertension !== saved.hypertension) {
-    changes.hypertension = draft.hypertension;
+  if ((draft.hypertension ?? null) !== (saved.hypertension ?? null)) {
+    changes.hypertension = draft.hypertension ?? null;
   }
 
-  const allergies = draft.allergies.trim();
-  if (allergies !== saved.allergies) {
+  const allergies = (draft.allergies ?? "").trim();
+  if (allergies !== (saved.allergies ?? "")) {
     if ([...allergies].length > 1000) {
       errors.allergies = ["Enter at most 1,000 characters."];
     }
     changes.allergies = allergies;
   }
 
-  const medications = draft.medications.trim();
-  if (medications !== saved.medications) {
+  const medications = (draft.medications ?? "").trim();
+  if (medications !== (saved.medications ?? "")) {
     if ([...medications].length > 1000) {
       errors.medications = ["Enter at most 1,000 characters."];
     }
     changes.medications = medications;
   }
 
-  const healthNotes = draft.health_notes.trim();
-  if (healthNotes !== saved.health_notes) {
+  const healthNotes = (draft.health_notes ?? "").trim();
+  if (healthNotes !== (saved.health_notes ?? "")) {
     if ([...healthNotes].length > 2000) {
       errors.health_notes = ["Enter at most 2,000 characters."];
     }

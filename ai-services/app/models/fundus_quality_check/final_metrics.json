@@ -1,0 +1,8 @@
+{
+    "accuracy": 0.9317189360857483,
+    "macro_f1": 0.8873776797145666,
+    "balanced_accuracy": 0.8812391630303283,
+    "validation_macro_f1": 0.8935665192300554,
+    "test_images": 2519,
+    "selected_experiment": "Experiment 3 - Focal Loss"
+}

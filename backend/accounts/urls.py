@@ -96,6 +96,11 @@ urlpatterns = [
         name="doctor-me-profile",
     ),
     path(
+        "doctors/patients/<int:patient_id>/health-info/",
+        views.DoctorPatientHealthInfoView.as_view(),
+        name="doctor-patient-health-info",
+    ),
+    path(
         "doctors/me/slots/",
         views.DoctorMeSlotListCreateView.as_view(),
         name="doctor-me-slots",

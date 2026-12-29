@@ -15,6 +15,11 @@ export interface PatientProfile {
   gender: keyof typeof genders;
   phone: string;
   city: string;
+  diabetes: boolean | null;
+  hypertension: boolean | null;
+  allergies: string;
+  medications: string;
+  health_notes: string;
 }
 
 export type ProfileChanges = Partial<Omit<PatientProfile, "age">>;
@@ -26,6 +31,22 @@ type ProfileResult =
 
 const url = "/api/patients/me/profile/";
 
+function normalizePatientProfile(raw: Partial<PatientProfile> & { full_name: string }): PatientProfile {
+  return {
+    full_name: raw.full_name,
+    date_of_birth: raw.date_of_birth ?? null,
+    age: raw.age ?? null,
+    gender: raw.gender ?? "",
+    phone: raw.phone ?? "",
+    city: raw.city ?? "",
+    diabetes: typeof raw.diabetes === "boolean" ? raw.diabetes : null,
+    hypertension: typeof raw.hypertension === "boolean" ? raw.hypertension : null,
+    allergies: typeof raw.allergies === "string" ? raw.allergies : "",
+    medications: typeof raw.medications === "string" ? raw.medications : "",
+    health_notes: typeof raw.health_notes === "string" ? raw.health_notes : "",
+  };
+}
+
 export async function requestPatientProfile(changes?: ProfileChanges): Promise<ProfileResult> {
   const action = changes ? "save" : "load";
   try {
@@ -34,7 +55,7 @@ export async function requestPatientProfile(changes?: ProfileChanges): Promise<P
       : { cache: "no-store" });
     const data = await response.json().catch(() => null);
     if (response.ok && typeof data?.patient?.full_name === "string") {
-      return { ok: true, patient: data.patient };
+      return { ok: true, patient: normalizePatientProfile(data.patient) };
     }
     if (response.status === 400) {
       return {

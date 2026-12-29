@@ -28,6 +28,47 @@ function formatAgeLabel(age: number | null): string {
   return `${age} ${age === 1 ? "year" : "years"}`;
 }
 
+const booleanHealthFields = [
+  { key: "diabetes", label: "Diabetes status" },
+  { key: "hypertension", label: "Hypertension status" },
+] as const;
+
+const textHealthFields = [
+  {
+    key: "allergies",
+    label: "Allergies",
+    maxLength: 1000,
+    rows: 2,
+    placeholder: "e.g. Penicillin, sulfa drugs, pollen (optional)",
+  },
+  {
+    key: "medications",
+    label: "Current medications",
+    maxLength: 1000,
+    rows: 2,
+    placeholder: "e.g. Metformin 500mg, artificial tears (optional)",
+  },
+  {
+    key: "health_notes",
+    label: "Health notes",
+    maxLength: 2000,
+    rows: 3,
+    placeholder: "Any additional eye or general health context for your doctor (optional)",
+  },
+] as const;
+
+function healthBooleanToSelectValue(value: boolean | null): "" | "true" | "false" {
+  if (value === true) return "true";
+  if (value === false) return "false";
+  return "";
+}
+
+function selectValueToHealthBoolean(value: string): boolean | null {
+  if (value === "true") return true;
+  if (value === "false") return false;
+  return null;
+}
+
 export function PatientProfilePage() {
   const [name, setName] = useState<string>();
   return (
@@ -225,7 +266,6 @@ function Profile({ onSaved }: { onSaved: (name: string) => void }) {
           )}
         </div>
       )}
-
       {!loading && success && (
         <div role="status" className={styles.successBanner}>
           <span>{success}</span>
@@ -294,7 +334,6 @@ function Profile({ onSaved }: { onSaved: (name: string) => void }) {
                     </p>
                   )}
                 </div>
-
                 <div className={styles.field}>
                   <label className={styles.fieldLabel} htmlFor="gender">
                     Gender
@@ -492,6 +531,103 @@ function Profile({ onSaved }: { onSaved: (name: string) => void }) {
                     </p>
                   )}
                 </div>
+              </div>
+            </div>
+          </section>
+
+          <section className={styles.card} aria-labelledby="health-info-heading">
+            <div className={styles.cardHeader}>
+              <h2 id="health-info-heading" className={styles.cardTitle}>
+                Health information
+              </h2>
+            </div>
+
+            <div className={styles.cardBody}>
+              <p className={styles.privacyNote} role="note">
+                All health information fields are optional and visible only to you and
+                authorized doctors.
+              </p>
+
+              <div className={styles.personalGrid}>
+                {booleanHealthFields.map(({ key, label }) => {
+                  const messages = errors[key];
+                  return (
+                    <div key={key} className={styles.field}>
+                      <label className={styles.fieldLabel} htmlFor={key}>
+                        {label}
+                      </label>
+                      <div className={styles.controlWrap}>
+                        <select
+                          id={key}
+                          name={key}
+                          value={healthBooleanToSelectValue(draft[key])}
+                          disabled={saving}
+                          className={`${styles.select} ${
+                            draft[key] === null ? styles.controlPlaceholder : ""
+                          } ${messages ? styles.inputError : ""}`}
+                          aria-invalid={Boolean(messages)}
+                          aria-describedby={messages ? `${key}-error` : undefined}
+                          onChange={(event) => {
+                            updateField(key, selectValueToHealthBoolean(event.target.value));
+                          }}
+                        >
+                          <option value="">Not specified</option>
+                          <option value="true">Yes</option>
+                          <option value="false">No</option>
+                        </select>
+                        <span className={styles.chevronIcon} aria-hidden="true">
+                          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                            <path
+                              d="M4 6L8 10L12 6"
+                              stroke="currentColor"
+                              strokeWidth="1.5"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        </span>
+                      </div>
+                      {messages && (
+                        <p role="alert" id={`${key}-error`} className={styles.fieldError}>
+                          {messages.join(" ")}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className={styles.contactStack}>
+                {textHealthFields.map(({ key, label, maxLength, rows, placeholder }) => {
+                  const messages = errors[key];
+                  return (
+                    <div key={key} className={styles.field}>
+                      <label className={styles.fieldLabel} htmlFor={key}>
+                        {label}
+                      </label>
+                      <textarea
+                        id={key}
+                        name={key}
+                        rows={rows}
+                        maxLength={maxLength}
+                        placeholder={placeholder}
+                        value={draft[key]}
+                        disabled={saving}
+                        className={`${styles.textarea} ${messages ? styles.inputError : ""}`}
+                        aria-invalid={Boolean(messages)}
+                        aria-describedby={messages ? `${key}-error` : undefined}
+                        onChange={(event) => {
+                          updateField(key, event.target.value);
+                        }}
+                      />
+                      {messages && (
+                        <p role="alert" id={`${key}-error`} className={styles.fieldError}>
+                          {messages.join(" ")}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </section>

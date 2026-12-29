@@ -66,6 +66,7 @@ from .serializers import (
     LoginSerializer,
     PasswordResetConfirmSerializer,
     PasswordResetRequestSerializer,
+    PatientHealthInfoSerializer,
     PatientProfileSerializer,
     RegisterSerializer,
     ResendVerificationEmailSerializer,
@@ -1292,130 +1293,27 @@ class PatientMeProfileView(APIView):
         return self.patch(request)
 
 
-def _ensure_no_slot_overlap(
-    doctor: Doctor,
-    slot_start: Any,
-    slot_end: Any,
-    *,
-    exclude_slot_id: int | None = None,
-) -> None:
-    qs = AvailabilitySlot.objects.filter(
-        doctor=doctor,
-        slot_start__lt=slot_end,
-        slot_end__gt=slot_start,
-    )
-    if exclude_slot_id is not None:
-        qs = qs.exclude(pk=exclude_slot_id)
-    if qs.exists():
-        raise RetaraAPIError(
-            "overlapping_availability",
-            "Availability slots cannot overlap.",
-        )
-
-
-class DoctorMeSlotListCreateView(APIView):
-    """List or add availability slots for the authenticated doctor."""
+class DoctorPatientHealthInfoView(APIView):
+    """Read-only patient health information restricted to authorized doctors."""
 
     permission_classes = [IsAuthenticated, PasswordChangeCompleted, IsDoctor]
 
-    def get(self, request: Request) -> Response:
-        doctor = _resolve_doctor_profile(request.user)
-        slots = doctor.availability_slots.order_by("slot_start", "id")
+    def get(self, request: Request, patient_id: int) -> Response:
+        patient = (
+            Patient.objects.select_related("user")
+            .filter(pk=patient_id, user__is_active=True)
+            .first()
+        )
+        if patient is None:
+            raise RetaraAPIError(
+                "patient_not_found",
+                "Patient record not found.",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
         return Response(
-            {"slots": [serialize_availability_slot(slot) for slot in slots]},
+            {"health_info": PatientHealthInfoSerializer(patient).data},
             status=status.HTTP_200_OK,
         )
-
-    def post(self, request: Request) -> Response:
-        doctor = _resolve_doctor_profile(request.user)
-        serializer = AvailabilitySlotInputSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        data = serializer.validated_data
-
-        with transaction.atomic():
-            locked_doctor = Doctor.objects.select_for_update().get(pk=doctor.pk)
-            _ensure_no_slot_overlap(
-                locked_doctor, data["slot_start"], data["slot_end"]
-            )
-            slot = AvailabilitySlot.objects.create(
-                doctor=locked_doctor,
-                slot_start=data["slot_start"],
-                slot_end=data["slot_end"],
-            )
-
-        return Response(
-            {"slot": serialize_availability_slot(slot)},
-            status=status.HTTP_201_CREATED,
-        )
-
-
-class DoctorMeSlotDetailView(APIView):
-    """Edit or remove a single availability slot owned by the authenticated doctor."""
-
-    permission_classes = [IsAuthenticated, PasswordChangeCompleted, IsDoctor]
-
-    def _update_slot(
-        self, request: Request, slot_id: int, *, partial: bool
-    ) -> Response:
-        doctor = _resolve_doctor_profile(request.user)
-        with transaction.atomic():
-            locked_doctor = Doctor.objects.select_for_update().get(pk=doctor.pk)
-            slot = AvailabilitySlot.objects.filter(
-                pk=slot_id, doctor=locked_doctor
-            ).first()
-            if slot is None:
-                raise RetaraAPIError(
-                    "slot_not_found",
-                    "Availability slot not found.",
-                    status_code=status.HTTP_404_NOT_FOUND,
-                )
-
-            serializer = AvailabilitySlotInputSerializer(
-                data=request.data,
-                partial=partial,
-                context={"existing_slot": slot},
-            )
-            serializer.is_valid(raise_exception=True)
-            data = serializer.validated_data
-            new_start = data.get("slot_start", slot.slot_start)
-            new_end = data.get("slot_end", slot.slot_end)
-
-            _ensure_no_slot_overlap(
-                locked_doctor,
-                new_start,
-                new_end,
-                exclude_slot_id=slot.pk,
-            )
-            slot.slot_start = new_start
-            slot.slot_end = new_end
-            slot.save(update_fields=["slot_start", "slot_end"])
-
-        return Response(
-            {"slot": serialize_availability_slot(slot)},
-            status=status.HTTP_200_OK,
-        )
-
-    def patch(self, request: Request, slot_id: int) -> Response:
-        return self._update_slot(request, slot_id, partial=True)
-
-    def put(self, request: Request, slot_id: int) -> Response:
-        return self._update_slot(request, slot_id, partial=False)
-
-    def delete(self, request: Request, slot_id: int) -> Response:
-        doctor = _resolve_doctor_profile(request.user)
-        with transaction.atomic():
-            slot = AvailabilitySlot.objects.filter(
-                pk=slot_id, doctor=doctor
-            ).first()
-            if slot is None:
-                raise RetaraAPIError(
-                    "slot_not_found",
-                    "Availability slot not found.",
-                    status_code=status.HTTP_404_NOT_FOUND,
-                )
-            slot.delete()
-
-        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class DoctorMeProfileView(APIView):

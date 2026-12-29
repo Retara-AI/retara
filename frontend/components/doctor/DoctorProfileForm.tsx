@@ -1,42 +1,15 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   getMyDoctorProfile,
   updateMyDoctorProfile,
-  type DoctorAvailabilitySlot,
   type DoctorProfile,
 } from "@/lib/api/doctors";
 import { DoctorShell } from "./DoctorShell";
 import styles from "./DoctorShell.module.css";
-
-function formatSlotRange(slotStart: string, slotEnd: string): {
-  dateLabel: string;
-  timeLabel: string;
-} {
-  const start = new Date(slotStart);
-  const end = new Date(slotEnd);
-  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
-    return { dateLabel: slotStart, timeLabel: slotEnd };
-  }
-
-  const dateLabel = start.toLocaleDateString(undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-  const startTime = start.toLocaleTimeString(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  const endTime = end.toLocaleTimeString(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  return { dateLabel, timeLabel: `${startTime} – ${endTime}` };
-}
 
 export function DoctorProfileForm() {
   const router = useRouter();
@@ -52,12 +25,6 @@ export function DoctorProfileForm() {
   const [licenseNumber, setLicenseNumber] = useState("");
   const [experienceYears, setExperienceYears] = useState("");
   const [bio, setBio] = useState("");
-  const [slots, setSlots] = useState<DoctorAvailabilitySlot[]>([]);
-
-  const [newStart, setNewStart] = useState("");
-  const [newEnd, setNewEnd] = useState("");
-  const [slotError, setSlotError] = useState<string | null>(null);
-  const [slotSaving, setSlotSaving] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -74,7 +41,6 @@ export function DoctorProfileForm() {
       doctor.experience_years !== null ? String(doctor.experience_years) : ""
     );
     setBio(doctor.bio);
-    setSlots(doctor.availability);
   }
 
   useEffect(() => {
@@ -108,132 +74,12 @@ export function DoctorProfileForm() {
     };
   }, [router]);
 
-  function buildCandidateSlotsWithNew():
-    | { ok: true; nextSlots: DoctorAvailabilitySlot[]; added: boolean }
-    | { ok: false; message: string } {
-    if (!newStart && !newEnd) {
-      return { ok: true, nextSlots: slots, added: false };
-    }
-    if (!newStart || !newEnd) {
-      return {
-        ok: false,
-        message: "Select both a start date/time and an end date/time.",
-      };
-    }
-
-    const startDate = new Date(newStart);
-    const endDate = new Date(newEnd);
-    if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())) {
-      return {
-        ok: false,
-        message: "Enter valid start and end date/time values.",
-      };
-    }
-
-    if (endDate <= startDate) {
-      return {
-        ok: false,
-        message: "Slot end time must be after slot start time.",
-      };
-    }
-
-    const startIso = startDate.toISOString();
-    const endIso = endDate.toISOString();
-
-    const candidate = [...slots, { slot_start: startIso, slot_end: endIso }].sort(
-      (a, b) => Date.parse(a.slot_start) - Date.parse(b.slot_start)
-    );
-
-    for (let i = 1; i < candidate.length; i += 1) {
-      if (Date.parse(candidate[i].slot_start) < Date.parse(candidate[i - 1].slot_end)) {
-        return {
-          ok: false,
-          message: "This slot overlaps with an existing availability slot.",
-        };
-      }
-    }
-
-    return { ok: true, nextSlots: candidate, added: true };
-  }
-
-  async function persistAvailabilitySlots(
-    nextSlots: DoctorAvailabilitySlot[],
-    successMessage: string,
-    clearInputs = false
-  ) {
-    setSlotSaving(true);
-    setSlotError(null);
-    setSaveSuccess(null);
-
-    const result = await updateMyDoctorProfile({
-      availability: nextSlots.map((slot) => ({
-        slot_start: slot.slot_start,
-        slot_end: slot.slot_end,
-      })),
-    });
-
-    setSlotSaving(false);
-
-    if (result.ok) {
-      setProfile(result.doctor);
-      setSlots(result.doctor.availability);
-      if (clearInputs) {
-        setNewStart("");
-        setNewEnd("");
-      }
-      setSaveSuccess(successMessage);
-      return;
-    }
-
-    if (result.unauthenticated) {
-      router.replace("/login?reason=expired");
-      return;
-    }
-
-    setSlotError(result.error.message);
-  }
-
-  async function handleAddSlot() {
-    if (slotSaving || saving) return;
-    setSlotError(null);
-    if (!newStart || !newEnd) {
-      setSlotError("Select both a start date/time and an end date/time.");
-      return;
-    }
-
-    const built = buildCandidateSlotsWithNew();
-    if (!built.ok) {
-      setSlotError(built.message);
-      return;
-    }
-
-    await persistAvailabilitySlots(
-      built.nextSlots,
-      "Availability slot saved.",
-      true
-    );
-  }
-
-  async function handleRemoveSlot(index: number) {
-    if (slotSaving || saving) return;
-    const nextSlots = slots.filter((_, idx) => idx !== index);
-    await persistAvailabilitySlots(nextSlots, "Availability slot removed.");
-  }
-
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (saving || slotSaving) return;
+    if (saving) return;
 
     setSaveError(null);
-    setSlotError(null);
     setSaveSuccess(null);
-
-    const builtSlots = buildCandidateSlotsWithNew();
-    if (!builtSlots.ok) {
-      setSlotError(builtSlots.message);
-      setSaveError(builtSlots.message);
-      return;
-    }
 
     const trimmedFee = consultationFee.trim();
     if (trimmedFee !== "") {
@@ -264,20 +110,12 @@ export function DoctorProfileForm() {
       license_number: licenseNumber.trim(),
       experience_years: parsedExp,
       bio: bio.trim(),
-      availability: builtSlots.nextSlots.map((slot) => ({
-        slot_start: slot.slot_start,
-        slot_end: slot.slot_end,
-      })),
     });
     setSaving(false);
 
     if (result.ok) {
       hydrate(result.doctor);
-      if (builtSlots.added) {
-        setNewStart("");
-        setNewEnd("");
-      }
-      setSaveSuccess("Profile and availability saved.");
+      setSaveSuccess("Doctor profile saved.");
       return;
     }
 
@@ -297,9 +135,9 @@ export function DoctorProfileForm() {
       <div className={styles.pageHeader}>
         <div>
           <p className={styles.eyebrow}>DOCTOR WORKSPACE</p>
-          <h1 className={styles.pageTitle}>Doctor profile &amp; availability</h1>
+          <h1 className={styles.pageTitle}>Doctor profile</h1>
           <p className={styles.pageSubtitle}>
-            Manage your clinical profile, consultation fee, and bookable time slots.
+            Manage your clinical profile and consultation fee.
           </p>
         </div>
 
@@ -312,17 +150,6 @@ export function DoctorProfileForm() {
             >
               {profile.is_active ? "Active" : "Inactive"}
             </span>
-          )}
-          {profile && (
-            <button
-              type="submit"
-              form="doctor-profile-form"
-              disabled={saving}
-              aria-busy={saving}
-              className={styles.primaryBtn}
-            >
-              {saving ? "Saving..." : "Save changes"}
-            </button>
           )}
         </div>
       </div>
@@ -498,91 +325,41 @@ export function DoctorProfileForm() {
                   />
                 </div>
               </div>
+
+              <div className={styles.cardFooterActions}>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  aria-busy={saving}
+                  className={styles.primaryBtn}
+                >
+                  {saving ? "Saving..." : "Save changes"}
+                </button>
+              </div>
             </section>
 
             <section className={styles.card} aria-label="Availability slots">
-              <h2 className={styles.cardTitle}>Availability slots</h2>
-              <p className={styles.cardSubtitle}>
-                Add or remove non-overlapping time windows (`availability_slot`) — each change saves directly to your schedule.
-              </p>
-
-              <div className={styles.slotComposer}>
-                {slotError && (
-                  <div role="alert" className={styles.errorAlert}>
-                    {slotError}
-                  </div>
-                )}
-
-                <div className={styles.field}>
-                  <label htmlFor="slot-start" className={styles.fieldLabel}>
-                    Start date &amp; time
-                  </label>
-                  <input
-                    id="slot-start"
-                    type="datetime-local"
-                    value={newStart}
-                    onChange={(e) => setNewStart(e.target.value)}
-                    className={styles.input}
-                  />
+              <div className={styles.cardHeaderRow}>
+                <div>
+                  <h2 className={styles.cardTitle}>Availability slots</h2>
+                  <p className={styles.cardSubtitle}>
+                    Manage your bookable consultation windows in one dedicated view.
+                  </p>
                 </div>
-
-                <div className={styles.field}>
-                  <label htmlFor="slot-end" className={styles.fieldLabel}>
-                    End date &amp; time
-                  </label>
-                  <input
-                    id="slot-end"
-                    type="datetime-local"
-                    value={newEnd}
-                    onChange={(e) => setNewEnd(e.target.value)}
-                    className={styles.input}
-                  />
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => void handleAddSlot()}
-                  disabled={slotSaving || saving}
-                  aria-busy={slotSaving}
-                  className={styles.secondaryBtn}
-                >
-                  {slotSaving ? "Saving slot..." : "+ Add availability slot"}
-                </button>
+                <span className={styles.statusActive}>
+                  {profile.availability.length} scheduled
+                </span>
               </div>
 
-              {slots.length === 0 ? (
-                <div className={styles.emptySlots}>
-                  No availability slots added yet.
-                </div>
-              ) : (
-                <ul className={styles.slotList}>
-                  {slots.map((slot, index) => {
-                    const { dateLabel, timeLabel } = formatSlotRange(
-                      slot.slot_start,
-                      slot.slot_end
-                    );
-                    return (
-                      <li
-                        key={`${slot.slot_start}-${slot.slot_end}-${index}`}
-                        className={styles.slotItem}
-                      >
-                        <div>
-                          <p className={styles.slotTime}>{dateLabel}</p>
-                          <p className={styles.slotSub}>{timeLabel}</p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => void handleRemoveSlot(index)}
-                          disabled={slotSaving || saving}
-                          className={styles.removeBtn}
-                        >
-                          Remove
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
+              <div className={styles.slotComposer}>
+                <p className={styles.slotHelperText}>
+                  Add, edit, or remove future availability windows (minimum 45
+                  minutes each) on the Availability slots page.
+                </p>
+                <Link href="/doctor/availability" className={styles.secondaryBtn}>
+                  Manage availability slots →
+                </Link>
+              </div>
             </section>
           </form>
         </>

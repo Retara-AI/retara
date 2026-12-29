@@ -32,9 +32,17 @@ class ImageValidationResponse(BaseModel):
     eye_score: float = Field(ge=0.0, le=1.0)
     threshold: float
     probabilities: ModalityProbabilities
-    quality_check: Literal["pending_separate_validator"] = "pending_separate_validator"
+    quality_check: Literal["completed", "not_applicable", "pending_separate_validator"] = "completed"
+    quality_status: Literal["GOOD", "USABLE", "REJECT"] | None = None
+    quality_label: str | None = None
+    quality_accepted: bool | None = None
+    quality_warning: str | None = None
+    quality_probabilities: dict[str, float] | None = None
+    quality_metrics: dict[str, str | float] | None = None
+    quality_reasons: list[str] = Field(default_factory=list)
     screening_eligible: bool = False
     reject_reason: str | None = None
+    authenticity_status: Literal["not_verified"] = "not_verified"
     routing: RoutingResultSchema | None = None
     message: str
 
@@ -44,3 +52,6 @@ class HealthResponse(BaseModel):
     service: str
     database: str
     validator_loaded: bool
+    fundus_iqa_loaded: bool = False
+    front_eye_iqa_ready: bool = False
+    front_eye_suitability_ready: bool = False

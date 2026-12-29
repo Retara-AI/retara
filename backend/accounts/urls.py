@@ -101,6 +101,16 @@ urlpatterns = [
         name="doctor-patient-health-info",
     ),
     path(
+        "doctors/me/slots/",
+        views.DoctorMeSlotListCreateView.as_view(),
+        name="doctor-me-slots",
+    ),
+    path(
+        "doctors/me/slots/<int:slot_id>/",
+        views.DoctorMeSlotDetailView.as_view(),
+        name="doctor-me-slot-detail",
+    ),
+    path(
         "patient/screening/validate/",
         views.PatientScreeningValidateView.as_view(),
         name="patient-screening-validate",

@@ -55,6 +55,12 @@ class LocalImageStorage:
             file_size_bytes=len(data),
         )
 
+    def resolve_path(self, storage_key: str) -> Path:
+        target = (self.base_dir / storage_key).resolve()
+        if self.base_dir.resolve() not in target.parents:
+            raise ValueError("Invalid storage path.")
+        return target
+
     def delete(self, storage_key: str) -> None:
         target = (self.base_dir / storage_key).resolve()
         if self.base_dir.resolve() in target.parents and target.is_file():

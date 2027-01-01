@@ -207,6 +207,82 @@ class User(AbstractBaseUser, PermissionsMixin):
 EMAIL_VERIFICATION_TOKEN_TTL = timedelta(hours=24)
 PASSWORD_RESET_TOKEN_TTL = timedelta(hours=1)
 
+# Consent text version shown by the analysis-consent dialog (CON-01).
+# Bump when the consent wording changes so patients must re-consent.
+ANALYSIS_CONSENT_VERSION = "1.0"
+
+
+class ImageAnalysisConsent(models.Model):
+    """Patient consent recorded before an eye image may be analysed (CON-01 / S2-12).
+
+    Stores the consent-text version and the date it was granted so analysis can
+    be blocked until a record exists, and so a version bump forces re-consent.
+    """
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="analysis_consents",
+    )
+    version = models.CharField(max_length=16)
+    granted_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "version"],
+                name="imageanalysisconsent_user_version_uniq",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"Analysis consent {self.version} for {self.user_id}"
+
+
+class ScreeningUpload(models.Model):
+    """One stored eye-image upload awaiting analysis (IMG-01 / IMG-02, S2-17/S2-20).
+
+    Bytes live in the agreed ai-services upload folder (RET-98 / IMG-06); this
+    row records the owner, the image type the patient selected, and where the
+    file is stored so it can be served back to its owner or an authorized
+    doctor.
+    """
+
+    IMAGE_TYPE_FUNDUS = "fundus"
+    IMAGE_TYPE_FRONT_EYE = "front_eye"
+    IMAGE_TYPE_CHOICES = [
+        (IMAGE_TYPE_FUNDUS, "Fundus image"),
+        (IMAGE_TYPE_FRONT_EYE, "Front-eye photo"),
+    ]
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="screening_uploads",
+    )
+    consent = models.ForeignKey(
+        ImageAnalysisConsent,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="uploads",
+    )
+    image_type = models.CharField(max_length=20, choices=IMAGE_TYPE_CHOICES)
+    eye_side = models.CharField(max_length=20, default="unknown")
+    mime_type = models.CharField(max_length=40)
+    file_size_bytes = models.PositiveIntegerField()
+    sha256 = models.CharField(max_length=64)
+    storage_key = models.CharField(max_length=255)
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["user", "uploaded_at"]),
+            models.Index(fields=["sha256"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.image_type} upload {self.pk} by {self.user_id}"
+
 
 class ConsentRecord(models.Model):
     user = models.OneToOneField(

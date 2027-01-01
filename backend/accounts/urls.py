@@ -111,6 +111,16 @@ urlpatterns = [
         name="doctor-me-slot-detail",
     ),
     path(
+        "patient/consent/analysis/",
+        views.PatientAnalysisConsentView.as_view(),
+        name="patient-analysis-consent",
+    ),
+    path(
+        "patient/screening/upload/",
+        views.PatientScreeningUploadView.as_view(),
+        name="patient-screening-upload",
+    ),
+    path(
         "patient/screening/validate/",
         views.PatientScreeningValidateView.as_view(),
         name="patient-screening-validate",
@@ -119,5 +129,10 @@ urlpatterns = [
         "patient/screening/summary/",
         views.PatientScreeningSummaryView.as_view(),
         name="patient-screening-summary",
+    ),
+    path(
+        "patient/screening/scans/<int:scan_id>/image/",
+        views.PatientScanImageView.as_view(),
+        name="patient-scan-image",
     ),
 ]

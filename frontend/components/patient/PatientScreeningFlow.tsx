@@ -11,6 +11,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { LazyMotion, MotionConfig, domAnimation, m } from "motion/react";
 import {
+  getAnalysisConsent,
+  grantAnalysisConsent,
+  uploadScreeningImage,
   validateScreeningImage,
   type ScreeningValidationResponse,
 } from "@/lib/api/screening";
@@ -22,8 +25,9 @@ type FlowStep = "consent" | "capture" | "processing" | "result";
 type ModalityIntent = "fundus" | "front_eye";
 type EyeSideOption = "left" | "right" | "unknown";
 
+// IMG-01 (S2-17): the upload API accepts JPEG/PNG only, up to 10 MB.
 const MAX_BYTES = 10 * 1024 * 1024;
-const ALLOWED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const ALLOWED_TYPES = new Set(["image/jpeg", "image/png"]);
 
 const PROCESSING_STAGES = [
   "Sending your photo securely",
@@ -51,6 +55,8 @@ export function PatientScreeningFlow() {
 
   const [step, setStep] = useState<FlowStep>("consent");
   const [consentChecked, setConsentChecked] = useState(false);
+  const [submittingConsent, setSubmittingConsent] = useState(false);
+  const [consentError, setConsentError] = useState<string | null>(null);
 
   const [modalityIntent, setModalityIntent] = useState<ModalityIntent>("fundus");
   const [eyeSide, setEyeSide] = useState<EyeSideOption>("left");
@@ -61,6 +67,7 @@ export function PatientScreeningFlow() {
   const [dragActive, setDragActive] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
+  const [uploadPercent, setUploadPercent] = useState<number | null>(null);
   const [activeStage, setActiveStage] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [result, setResult] = useState<ScreeningValidationResponse | null>(null);
@@ -73,8 +80,23 @@ export function PatientScreeningFlow() {
     };
   }, [previewUrl]);
 
+  // CON-01 / S2-13: skip the consent dialog when consent for the current
+  // version is already recorded; a consent-version bump re-shows it.
   useEffect(() => {
-    if (!submitting) {
+    let cancelled = false;
+    void (async () => {
+      const res = await getAnalysisConsent();
+      if (!cancelled && res.ok && res.data.granted) {
+        setStep("capture");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!submitting || uploadPercent !== null) {
       return;
     }
     const timer = window.setInterval(() => {
@@ -83,14 +105,14 @@ export function PatientScreeningFlow() {
       );
     }, 650);
     return () => window.clearInterval(timer);
-  }, [submitting]);
+  }, [submitting, uploadPercent]);
 
   function handleSelectFile(file: File | null, captureSource: "upload" | "camera") {
     setErrorMessage(null);
     if (!file) return;
 
     if (file.type && !ALLOWED_TYPES.has(file.type.toLowerCase())) {
-      setErrorMessage("Unsupported file type. Please choose a JPG, PNG, or WEBP image.");
+      setErrorMessage("Unsupported file type. Please choose a JPG or PNG image.");
       return;
     }
     if (file.size <= 0) {
@@ -128,24 +150,68 @@ export function PatientScreeningFlow() {
     handleSelectFile(file, "upload");
   }
 
+  async function handleAcceptConsent() {
+    if (submittingConsent || !consentChecked) return;
+    setSubmittingConsent(true);
+    setConsentError(null);
+
+    const res = await grantAnalysisConsent();
+    setSubmittingConsent(false);
+
+    if (!res.ok) {
+      setConsentError(res.message);
+      return;
+    }
+    setConsentChecked(false);
+    setStep("capture");
+  }
+
   async function handleSubmitValidation() {
     if (!selectedFile || submitting) return;
     setSubmitting(true);
     setActiveStage(0);
     setErrorMessage(null);
     setResult(null);
+    setUploadPercent(0);
     setStep("processing");
 
     const formData = new FormData();
     formData.append("file", selectedFile);
     formData.append("eye_side", eyeSide);
     formData.append("source", source);
+    // IMG-02 / S2-21: record the image type the patient selected.
+    formData.append("image_type", modalityIntent);
+
+    // IMG-01 / S2-18: store the image first, reporting real upload progress.
+    const uploadRes = await uploadScreeningImage(formData, setUploadPercent);
+    if (!uploadRes.ok) {
+      setSubmitting(false);
+      setUploadPercent(null);
+      setErrorMessage(uploadRes.message);
+      // The backend consent gate rejected the upload (version bump or
+      // revoked consent): return to the consent dialog for re-acceptance.
+      if (uploadRes.code === "consent_required") {
+        setConsentChecked(false);
+        setStep("consent");
+        return;
+      }
+      setStep("capture");
+      return;
+    }
 
     const res = await validateScreeningImage(formData);
     setSubmitting(false);
+    setUploadPercent(null);
 
     if (!res.ok) {
       setErrorMessage(res.message);
+      // The backend consent gate rejected the analysis (version bump or
+      // revoked consent): return to the consent dialog so it can be re-accepted.
+      if (res.code === "consent_required") {
+        setConsentChecked(false);
+        setStep("consent");
+        return;
+      }
       setStep("capture");
       return;
     }
@@ -265,31 +331,52 @@ export function PatientScreeningFlow() {
                   <p className={styles.cardSub}>
                     Making sure your eye photo is clear, well-lit, and ready for screening.
                   </p>
-                  <ul className={styles.stageList}>
-                    {PROCESSING_STAGES.map((label, idx) => {
-                      const isDone = idx < activeStage;
-                      const isActive = idx === activeStage;
-                      return (
-                        <li
-                          key={label}
-                          className={`${styles.stageItem} ${
-                            isActive
-                              ? styles.stageItemActive
-                              : isDone
-                                ? styles.stageItemDone
-                                : ""
-                          }`}
-                        >
-                          {isActive ? (
-                            <span className={styles.stagePulse} aria-hidden="true" />
-                          ) : (
-                            <span aria-hidden="true">{isDone ? "✓" : "•"}</span>
-                          )}
-                          <span>{label}</span>
-                        </li>
-                      );
-                    })}
-                  </ul>
+                  {uploadPercent !== null ? (
+                    /* IMG-01 / S2-18: real upload progress while the image
+                       is being stored. */
+                    <div
+                      className={styles.uploadProgress}
+                      role="status"
+                      aria-live="polite"
+                      aria-label="Upload progress"
+                    >
+                      <div className={styles.uploadProgressTrack}>
+                        <div
+                          className={styles.uploadProgressFill}
+                          style={{ width: `${uploadPercent}%` }}
+                        />
+                      </div>
+                      <p className={styles.cardSub}>
+                        Sending your photo securely… {uploadPercent}%
+                      </p>
+                    </div>
+                  ) : (
+                    <ul className={styles.stageList}>
+                      {PROCESSING_STAGES.map((label, idx) => {
+                        const isDone = idx < activeStage;
+                        const isActive = idx === activeStage;
+                        return (
+                          <li
+                            key={label}
+                            className={`${styles.stageItem} ${
+                              isActive
+                                ? styles.stageItemActive
+                                : isDone
+                                  ? styles.stageItemDone
+                                  : ""
+                            }`}
+                          >
+                            {isActive ? (
+                              <span className={styles.stagePulse} aria-hidden="true" />
+                            ) : (
+                              <span aria-hidden="true">{isDone ? "✓" : "•"}</span>
+                            )}
+                            <span>{label}</span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
                 </div>
               </m.section>
             ) : step !== "result" ? (
@@ -337,7 +424,7 @@ export function PatientScreeningFlow() {
                         <input
                           ref={fileInputRef}
                           type="file"
-                          accept="image/jpeg,image/png,image/webp"
+                          accept="image/jpeg,image/png"
                           onChange={(e) => handleInputChange(e, "upload")}
                           hidden
                           aria-label="Choose eye image file"
@@ -391,7 +478,7 @@ export function PatientScreeningFlow() {
                         <input
                           ref={cameraInputRef}
                           type="file"
-                          accept="image/jpeg,image/png,image/webp"
+                          accept="image/jpeg,image/png"
                           capture="environment"
                           onChange={(e) => handleInputChange(e, "camera")}
                           hidden
@@ -408,7 +495,7 @@ export function PatientScreeningFlow() {
                     </div>
 
                     <p className={styles.dropSub}>
-                      Supported: JPG, PNG, WEBP · Up to 10 MB
+                      Supported: JPG, PNG · Up to 10 MB
                     </p>
 
                     <div className={styles.eyeRow} role="radiogroup" aria-label="Eye selection">
@@ -698,6 +785,12 @@ export function PatientScreeningFlow() {
               </span>
             </label>
 
+            {consentError && (
+              <div className={styles.errorAlert} role="alert">
+                {consentError}
+              </div>
+            )}
+
             <div className={styles.modalActions}>
               <button
                 type="button"
@@ -708,11 +801,11 @@ export function PatientScreeningFlow() {
               </button>
               <button
                 type="button"
-                disabled={!consentChecked}
-                onClick={() => setStep("capture")}
+                disabled={!consentChecked || submittingConsent}
+                onClick={() => void handleAcceptConsent()}
                 className={styles.primaryBtn}
               >
-                Agree &amp; continue
+                {submittingConsent ? "Saving…" : "Agree & continue"}
               </button>
             </div>
           </div>

@@ -1,4 +1,4 @@
-import { apiFetch } from "@/lib/api/auth";
+import { apiFetch, ensureCsrfCookie } from "@/lib/api/auth";
 
 export interface ModalityProbabilities {
   fundus: number;
@@ -110,10 +110,143 @@ export async function validateScreeningImage(
   }
 }
 
-export async function getPatientScreeningSummary(): Promise<
-  ScreeningApiResult<PatientScreeningSummary>
+export interface AnalysisConsent {
+  granted: boolean;
+  version: string;
+  granted_at: string | null;
+  current_version: string;
+}
+
+function consentResult(
+  response: Response,
+  data: Record<string, unknown> | null
+): ScreeningApiResult<AnalysisConsent> {
+  if (!response.ok || !data) {
+    return {
+      ok: false,
+      status: response.status,
+      code: typeof data?.code === "string" ? data.code : "consent_error",
+      message:
+        typeof data?.message === "string"
+          ? data.message
+          : "Unable to record your consent right now. Please try again.",
+    };
+  }
+  const consent = (data.consent ?? data) as unknown as AnalysisConsent;
+  return { ok: true, data: consent };
+}
+
+export async function getAnalysisConsent(): Promise<
+  ScreeningApiResult<AnalysisConsent>
 > {
   try {
+    const response = await apiFetch("/api/patient/consent/analysis/");
+    return consentResult(response, await parseJsonSafe(response));
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      code: "network_error",
+      message: "Network error while checking your consent. Please retry.",
+    };
+  }
+}
+
+export async function grantAnalysisConsent(): Promise<
+  ScreeningApiResult<AnalysisConsent>
+> {
+  try {
+    const response = await apiFetch("/api/patient/consent/analysis/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ acknowledged: true }),
+    });
+    return consentResult(response, await parseJsonSafe(response));
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      code: "network_error",
+      message: "Network error while recording your consent. Please retry.",
+    };
+  }
+}
+
+export interface ScreeningUploadRecord {
+  id: number;
+  image_type: "fundus" | "front_eye";
+  eye_side: "left" | "right" | "unknown";
+  mime_type: string;
+  file_size_bytes: number;
+  uploaded_at: string;
+}
+
+/**
+ * Stores an eye image on the backend (S2-17) with real upload progress.
+ * Uses XMLHttpRequest because fetch cannot report upload progress (S2-18).
+ */
+export async function uploadScreeningImage(
+  formData: FormData,
+  onProgress?: (percent: number) => void
+): Promise<ScreeningApiResult<ScreeningUploadRecord>> {
+  try {
+    const csrfToken = await ensureCsrfCookie();
+    const response = await new Promise<{ status: number; body: unknown }>(
+      (resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/api/patient/screening/upload/");
+        xhr.withCredentials = true;
+        if (csrfToken) {
+          xhr.setRequestHeader("X-CSRFToken", csrfToken);
+        }
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable && onProgress) {
+            onProgress(
+              Math.min(100, Math.round((event.loaded / event.total) * 100))
+            );
+          }
+        };
+        xhr.onload = () => {
+          let body: unknown = null;
+          try {
+            body = JSON.parse(xhr.responseText) as unknown;
+          } catch {
+            body = null;
+          }
+          resolve({ status: xhr.status, body });
+        };
+        xhr.onerror = () => reject(new Error("network_error"));
+        xhr.send(formData);
+      }
+    );
+
+    const data = (response.body ?? null) as Record<string, unknown> | null;
+    if (response.status < 200 || response.status >= 300 || !data) {
+      return {
+        ok: false,
+        status: response.status,
+        code: typeof data?.code === "string" ? data.code : "upload_failed",
+        message:
+          typeof data?.message === "string"
+            ? data.message
+            : "The image could not be uploaded. Please try again.",
+      };
+    }
+    const upload = (data.upload ?? data) as unknown as ScreeningUploadRecord;
+    return { ok: true, data: upload };
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      code: "network_error",
+      message: "Network error while uploading your image. Please retry.",
+    };
+  }
+}
+
+export async function getPatientScreeningSummary(): Promise<
+  ScreeningApiResult<PatientScreeningSummary>
+> {  try {
     const response = await apiFetch("/api/patient/screening/summary/");
     const data = await parseJsonSafe(response);
     if (!response.ok || !data) {

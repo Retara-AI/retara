@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 import secrets
 import string
+import uuid
 from collections.abc import Mapping
 from datetime import timedelta
+from pathlib import Path
 from typing import Any, Callable
 
 from django.conf import settings
@@ -19,6 +22,7 @@ from django.core.mail import send_mail
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
 from django.db.models import Exists, OuterRef, Prefetch, Q
+from django.http import FileResponse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -34,6 +38,7 @@ from rest_framework.views import APIView
 from .authentication import EnforceCsrfOnlyAuthentication
 from .exceptions import RetaraAPIError
 from .models import (
+    ANALYSIS_CONSENT_VERSION,
     EMAIL_VERIFICATION_TOKEN_TTL,
     PASSWORD_RESET_TOKEN_TTL,
     AuditLog,
@@ -42,9 +47,11 @@ from .models import (
     ConsentRecord,
     Doctor,
     EmailToken,
+    ImageAnalysisConsent,
     Patient,
     Pharmacy,
     RoleCode,
+    ScreeningUpload,
     User,
 )
 from .permissions import (
@@ -1639,6 +1646,223 @@ class ClinicListView(APIView):
         return _paginate_directory(self, request, queryset, serialize_public_clinic)
 
 
+class PatientAnalysisConsentView(APIView):
+    """Records and reports eye-image analysis consent (CON-01 / S2-12).
+
+    GET  -> current consent status for the signed-in patient.
+    POST -> record consent for the current consent-text version (idempotent).
+    """
+
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted, IsPatient]
+
+    def _payload(self, user: User, consent: ImageAnalysisConsent | None) -> dict[str, Any]:
+        return {
+            "consent": {
+                "granted": consent is not None,
+                "version": consent.version if consent else ANALYSIS_CONSENT_VERSION,
+                "granted_at": consent.granted_at if consent else None,
+                "current_version": ANALYSIS_CONSENT_VERSION,
+            }
+        }
+
+    def get(self, request: Request) -> Response:
+        consent = (
+            ImageAnalysisConsent.objects.filter(
+                user=request.user, version=ANALYSIS_CONSENT_VERSION
+            )
+            .order_by("-granted_at")
+            .first()
+        )
+        return Response(self._payload(request.user, consent), status=status.HTTP_200_OK)
+
+    def post(self, request: Request) -> Response:
+        consent, created = ImageAnalysisConsent.objects.get_or_create(
+            user=request.user,
+            version=ANALYSIS_CONSENT_VERSION,
+        )
+        if created:
+            AuditLog.objects.create(
+                actor_user=request.user,
+                action="analysis_consent_granted",
+                entity_type="image_analysis_consent",
+                entity_id=consent.id,
+                ip_address=_client_ip(request),
+                changes={"version": consent.version},
+            )
+        return Response(
+            self._payload(request.user, consent),
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
+
+
+class PatientScreeningUploadView(APIView):
+    """Stores one eye-image upload in the agreed private folder (IMG-01 / IMG-02).
+
+    S2-17: accepts JPEG/PNG up to the 10 MB limit, gated on analysis consent
+    (CON-01) and written under the ai-services upload folder (RET-98 / IMG-06).
+    S2-20: records the image type the patient selected (fundus / front_eye).
+    """
+
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted, IsPatient]
+    MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+    ALLOWED_MIME_TYPES = {"image/jpeg": "jpg", "image/png": "png"}
+    ALLOWED_IMAGE_TYPES = {c[0] for c in ScreeningUpload.IMAGE_TYPE_CHOICES}
+    ALLOWED_EYE_SIDES = {"left", "right", "unknown"}
+
+    @staticmethod
+    def _sniff_mime(data: bytes) -> str | None:
+        for mime, magic in (
+            ("image/jpeg", b"\xff\xd8\xff"),
+            ("image/png", b"\x89PNG\r\n\x1a\n"),
+        ):
+            if data.startswith(magic):
+                return mime
+        return None
+
+    def post(self, request: Request) -> Response:
+        upload = request.FILES.get("file")
+        if upload is None:
+            return Response(
+                {
+                    "code": "validation_error",
+                    "message": "An eye image file is required.",
+                    "errors": {"file": ["Please select an image file to upload."]},
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if upload.size is not None and upload.size > self.MAX_UPLOAD_BYTES:
+            return Response(
+                {
+                    "code": "file_too_large",
+                    "message": "Image exceeds the 10 MB maximum file size.",
+                },
+                status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            )
+
+        # CON-01 / S2-13: analysis is blocked until consent is recorded.
+        consent = ImageAnalysisConsent.objects.filter(
+            user=request.user, version=ANALYSIS_CONSENT_VERSION
+        ).first()
+        if consent is None:
+            return Response(
+                {
+                    "code": "consent_required",
+                    "message": (
+                        "Analysis consent must be accepted before an eye image "
+                        "can be submitted for analysis."
+                    ),
+                    "current_version": ANALYSIS_CONSENT_VERSION,
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        image_type = str(request.data.get("image_type", "fundus")).strip().lower()
+        if image_type not in self.ALLOWED_IMAGE_TYPES:
+            return Response(
+                {
+                    "code": "invalid_image_type",
+                    "message": (
+                        "Image type must be 'fundus' or 'front_eye'."
+                    ),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        eye_side = str(request.data.get("eye_side", "unknown")).strip().lower()
+        if eye_side not in self.ALLOWED_EYE_SIDES:
+            eye_side = "unknown"
+
+        file_bytes = upload.read()
+        if not file_bytes:
+            return Response(
+                {
+                    "code": "empty_file",
+                    "message": "Uploaded image file is empty.",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if len(file_bytes) > self.MAX_UPLOAD_BYTES:
+            return Response(
+                {
+                    "code": "file_too_large",
+                    "message": "Image exceeds the 10 MB maximum file size.",
+                },
+                status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            )
+
+        # IMG-01 AC: only real JPEG/PNG images are accepted (declared type and
+        # magic bytes must agree).
+        declared = (getattr(upload, "content_type", None) or "").lower()
+        sniffed = self._sniff_mime(file_bytes)
+        if declared not in self.ALLOWED_MIME_TYPES or sniffed != declared:
+            return Response(
+                {
+                    "code": "unsupported_image_type",
+                    "message": "Only JPEG or PNG images are accepted.",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        base_dir = Path(settings.EYE_SCAN_STORAGE_DIR).resolve()
+        storage_key = f"scans/{uuid.uuid4().hex}.{self.ALLOWED_MIME_TYPES[declared]}"
+        target = (base_dir / storage_key).resolve()
+        if base_dir not in target.parents:
+            raise RetaraAPIError(
+                "storage_error",
+                "Could not store the image. Please try again.",
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(file_bytes)
+        except OSError:
+            raise RetaraAPIError(
+                "storage_error",
+                "Could not store the image. Please try again.",
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        screening_upload = ScreeningUpload.objects.create(
+            user=request.user,
+            consent=consent,
+            image_type=image_type,
+            eye_side=eye_side,
+            mime_type=declared,
+            file_size_bytes=len(file_bytes),
+            sha256=hashlib.sha256(file_bytes).hexdigest(),
+            storage_key=storage_key,
+        )
+        AuditLog.objects.create(
+            actor_user=request.user,
+            action="screening_image_uploaded",
+            entity_type="screening_upload",
+            entity_id=screening_upload.id,
+            ip_address=_client_ip(request),
+            changes={
+                "image_type": image_type,
+                "eye_side": eye_side,
+                "mime_type": declared,
+                "file_size_bytes": len(file_bytes),
+            },
+        )
+
+        return Response(
+            {
+                "upload": {
+                    "id": screening_upload.id,
+                    "image_type": screening_upload.image_type,
+                    "eye_side": screening_upload.eye_side,
+                    "mime_type": screening_upload.mime_type,
+                    "file_size_bytes": screening_upload.file_size_bytes,
+                    "uploaded_at": screening_upload.uploaded_at,
+                }
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
 class PatientScreeningValidateView(APIView):
     """Django-mediated image validation proxy to FastAPI AI Services (RET-77 / SCR-04)."""
 
@@ -1679,6 +1903,22 @@ class PatientScreeningValidateView(APIView):
             source = "upload"
 
         device_model = str(request.data.get("device_model", "")).strip()[:80] or None
+
+        # CON-01 / S2-13: analysis is blocked until consent is recorded.
+        if not ImageAnalysisConsent.objects.filter(
+            user=request.user, version=ANALYSIS_CONSENT_VERSION
+        ).exists():
+            return Response(
+                {
+                    "code": "consent_required",
+                    "message": (
+                        "Analysis consent must be accepted before an eye image "
+                        "can be submitted for analysis."
+                    ),
+                    "current_version": ANALYSIS_CONSENT_VERSION,
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         file_bytes = upload.read()
         if not file_bytes:
@@ -1845,3 +2085,80 @@ class PatientScreeningSummaryView(APIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+class PatientScanImageView(APIView):
+    """Serves one stored eye-scan image to its owner or an authorized doctor.
+
+    RET-98 / IMG-06 (S2-15): images stay in the agreed ai-services upload
+    folder and are never publicly served; this endpoint is the only read path
+    and enforces owner/doctor access before touching the filesystem.
+    """
+
+    permission_classes = [IsAuthenticated, PasswordChangeCompleted]
+
+    _EXT_CONTENT_TYPES = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+    }
+
+    def get(self, request: Request, scan_id: int) -> FileResponse:
+        from django.db import DatabaseError, connection
+
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT user_id, storage_key FROM eye_scan WHERE id = %s",
+                    [scan_id],
+                )
+                row = cursor.fetchone()
+        except DatabaseError:
+            # eye_scan is managed by ai-services Alembic migrations; treat a
+            # missing table like a missing scan in an isolated test DB.
+            row = None
+
+        if row is None:
+            # Not an ai-services eye_scan: check Django-owned uploads (S2-17).
+            screening_upload = ScreeningUpload.objects.filter(id=scan_id).first()
+            if screening_upload is None:
+                raise RetaraAPIError(
+                    "scan_not_found",
+                    "Eye scan not found.",
+                    status_code=status.HTTP_404_NOT_FOUND,
+                )
+            owner_id, storage_key = (
+                screening_upload.user_id,
+                screening_upload.storage_key,
+            )
+        else:
+            owner_id, storage_key = int(row[0]), str(row[1])
+        is_owner = owner_id == request.user.id
+        is_doctor = bool(
+            request.user.role_id and request.user.role.code == RoleCode.DOCTOR
+        )
+        if not (is_owner or is_doctor):
+            raise RetaraAPIError(
+                "forbidden",
+                "You do not have access to this image.",
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
+
+        base_dir = Path(settings.EYE_SCAN_STORAGE_DIR).resolve()
+        target = (base_dir / storage_key).resolve()
+        # Reject path traversal and anything stored outside the agreed folder.
+        if base_dir not in target.parents or not target.is_file():
+            raise RetaraAPIError(
+                "scan_not_found",
+                "Eye scan not found.",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+
+        content_type = self._EXT_CONTENT_TYPES.get(
+            target.suffix.lower(), "application/octet-stream"
+        )
+        response = FileResponse(target.open("rb"), content_type=content_type)
+        response["Content-Disposition"] = f'inline; filename="{target.name}"'
+        response["Cache-Control"] = "private, no-store"
+        return response

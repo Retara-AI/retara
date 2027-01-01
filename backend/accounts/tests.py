@@ -22,6 +22,7 @@ from rest_framework import status
 from rest_framework.test import APIClient, APITestCase, APITransactionTestCase
 
 from .models import (
+    ANALYSIS_CONSENT_VERSION,
     EMAIL_VERIFICATION_TOKEN_TTL,
     PASSWORD_RESET_TOKEN_TTL,
     SEEDED_ROLES,
@@ -31,9 +32,11 @@ from .models import (
     ConsentRecord,
     Doctor,
     EmailToken,
+    ImageAnalysisConsent,
     Pharmacy,
     Role,
     RoleCode,
+    ScreeningUpload,
     User,
 )
 
@@ -4266,6 +4269,11 @@ class PatientScreeningIntegrationTests(APITestCase):
             terms_accepted=True,
             privacy_accepted=True,
         )
+        # CON-01 gate: analysis requires recorded consent (S2-13).
+        ImageAnalysisConsent.objects.create(
+            user=self.patient,
+            version=ANALYSIS_CONSENT_VERSION,
+        )
         self.doctor = User.objects.create_user(
             username="screening_doctor",
             email="screening.doctor@retara.local",
@@ -4296,7 +4304,6 @@ class PatientScreeningIntegrationTests(APITestCase):
 
         anon_resp = self.client.get(self.summary_url)
         self.assertEqual(anon_resp.status_code, status.HTTP_401_UNAUTHORIZED)
-
         doc_client, doc_csrf = self._login_csrf(self.doctor.username)
         doc_summary = doc_client.get(self.summary_url)
         self.assertEqual(doc_summary.status_code, status.HTTP_403_FORBIDDEN)
@@ -4317,6 +4324,39 @@ class PatientScreeningIntegrationTests(APITestCase):
             format="multipart",
         )
         self.assertEqual(no_csrf.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_upload_blocked_without_analysis_consent(self) -> None:
+        """CON-01 / S2-13: analysis is blocked until consent is recorded."""
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        ImageAnalysisConsent.objects.filter(user=self.patient).delete()
+        pat_client, csrf = self._login_csrf(self.patient.username)
+        resp = pat_client.post(
+            self.validate_url,
+            {"file": SimpleUploadedFile("eye.png", b"123", content_type="image/png")},
+            format="multipart",
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.json()["code"], "consent_required")
+
+        # Recording consent unblocks the same upload.
+        ImageAnalysisConsent.objects.create(
+            user=self.patient, version=ANALYSIS_CONSENT_VERSION
+        )
+        with patch(
+            "accounts.ai_client.forward_image_validation"
+        ) as mock_forward:
+            mock_forward.return_value = type(
+                "R", (), {"status_code": 200, "payload": {"scan_id": 1}}
+            )()
+            ok = pat_client.post(
+                self.validate_url,
+                {"file": SimpleUploadedFile("eye.png", b"123", content_type="image/png")},
+                format="multipart",
+                HTTP_X_CSRFTOKEN=csrf,
+            )
+        self.assertEqual(ok.status_code, status.HTTP_200_OK)
 
     def test_patient_upload_forwards_to_ai_service_and_audits(self) -> None:
         from unittest.mock import patch
@@ -4648,3 +4688,600 @@ class ResendVerificationEmailTests(APITestCase):
         self.assertIn("retry_after", body)
         self.assertGreater(int(throttled["Retry-After"]), 0)
         self.assertGreater(int(body["retry_after"]), 0)
+
+
+class PatientAnalysisConsentTests(APITestCase):
+    """CON-01 / S2-12: consent record model and API (date and version)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.password = "Str0ng-Passw0rd!"
+        self.patient = User.objects.create_user(
+            username="consent_patient",
+            email="consent.patient@retara.local",
+            password=self.password,
+            full_name="Sana Patient",
+            role_code=RoleCode.PATIENT,
+            is_email_verified=True,
+        )
+        self.doctor = User.objects.create_user(
+            username="consent_doctor",
+            email="consent.doctor@retara.local",
+            password=self.password,
+            full_name="Dr. Faraz",
+            role_code=RoleCode.DOCTOR,
+            is_email_verified=True,
+        )
+        self.url = reverse("patient-analysis-consent")
+
+    def _login_csrf(self, username: str) -> tuple[APIClient, str]:
+        client = APIClient(enforce_csrf_checks=True)
+        csrf_resp = client.get(reverse("auth-csrf"))
+        self.assertEqual(csrf_resp.status_code, status.HTTP_204_NO_CONTENT)
+        csrf = client.cookies["csrftoken"].value
+        login_resp = client.post(
+            reverse("auth-login"),
+            {"identifier": username, "password": self.password},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(login_resp.status_code, status.HTTP_200_OK)
+        return client, client.cookies["csrftoken"].value
+
+    def test_requires_authenticated_patient(self) -> None:
+        anon = self.client.get(self.url)
+        self.assertEqual(anon.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        doc_client, _ = self._login_csrf(self.doctor.username)
+        self.assertEqual(
+            doc_client.get(self.url).status_code, status.HTTP_403_FORBIDDEN
+        )
+        self.assertEqual(
+            doc_client.post(self.url, {}, format="json").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_get_reports_not_granted_before_consent(self) -> None:
+        client, _ = self._login_csrf(self.patient.username)
+        resp = client.get(self.url)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        body = resp.json()["consent"]
+        self.assertFalse(body["granted"])
+        self.assertEqual(body["current_version"], ANALYSIS_CONSENT_VERSION)
+        self.assertIsNone(body["granted_at"])
+
+    def test_post_records_consent_with_date_and_version(self) -> None:
+        client, csrf = self._login_csrf(self.patient.username)
+        resp = client.post(
+            self.url,
+            {"acknowledged": True},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        body = resp.json()["consent"]
+        self.assertTrue(body["granted"])
+        self.assertEqual(body["version"], ANALYSIS_CONSENT_VERSION)
+        self.assertIsNotNone(body["granted_at"])
+
+        consent = ImageAnalysisConsent.objects.get(user=self.patient)
+        self.assertEqual(consent.version, ANALYSIS_CONSENT_VERSION)
+        self.assertIsNotNone(consent.granted_at)
+
+        # Subsequent GET reflects the stored record.
+        after = client.get(self.url).json()["consent"]
+        self.assertTrue(after["granted"])
+        self.assertEqual(after["granted_at"], body["granted_at"])
+
+    def test_post_is_idempotent_and_writes_audit_log(self) -> None:
+        client, csrf = self._login_csrf(self.patient.username)
+        first = client.post(
+            self.url, {"acknowledged": True}, format="json", HTTP_X_CSRFTOKEN=csrf
+        )
+        second = client.post(
+            self.url, {"acknowledged": True}, format="json", HTTP_X_CSRFTOKEN=csrf
+        )
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(second.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            ImageAnalysisConsent.objects.filter(user=self.patient).count(), 1
+        )
+        self.assertTrue(
+            AuditLog.objects.filter(
+                actor_user=self.patient, action="analysis_consent_granted"
+            ).exists()
+        )
+
+    def test_csrf_required_for_post(self) -> None:
+        client, _ = self._login_csrf(self.patient.username)
+        resp = client.post(self.url, {"acknowledged": True}, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_version_bump_requires_reconsent(self) -> None:
+        client, csrf = self._login_csrf(self.patient.username)
+        client.post(
+            self.url, {"acknowledged": True}, format="json", HTTP_X_CSRFTOKEN=csrf
+        )
+
+        # Simulate a consent-text version bump: old record no longer satisfies
+        # the gate, a new row is created for the new version.
+        ImageAnalysisConsent.objects.filter(user=self.patient).update(version="0.9")
+        stale = client.get(self.url).json()["consent"]
+        self.assertFalse(stale["granted"])
+
+        resp = client.post(
+            self.url, {"acknowledged": True}, format="json", HTTP_X_CSRFTOKEN=csrf
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(
+            ImageAnalysisConsent.objects.filter(user=self.patient).count(), 2
+        )
+
+
+class PatientScanImageAccessTests(APITestCase):
+    """RET-98 / IMG-06 (S2-15, S2-16): secure private storage access control.
+
+    eye_scan is owned by ai-services (Alembic); tests create a minimal SQLite
+    copy of the table so the Django read path can be exercised end to end.
+    """
+
+    PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"fake-image-payload"
+
+    def setUp(self) -> None:
+        import tempfile
+
+        cache.clear()
+        self.password = "Str0ng-Passw0rd!"
+        self.owner = User.objects.create_user(
+            username="scan_owner",
+            email="scan.owner@retara.local",
+            password=self.password,
+            full_name="Owner Patient",
+            role_code=RoleCode.PATIENT,
+            is_email_verified=True,
+        )
+        self.other_patient = User.objects.create_user(
+            username="scan_stranger",
+            email="scan.stranger@retara.local",
+            password=self.password,
+            full_name="Other Patient",
+            role_code=RoleCode.PATIENT,
+            is_email_verified=True,
+        )
+        self.doctor = User.objects.create_user(
+            username="scan_doctor",
+            email="scan.doctor@retara.local",
+            password=self.password,
+            full_name="Dr. Viewer",
+            role_code=RoleCode.DOCTOR,
+            is_email_verified=True,
+        )
+
+        # Private storage folder per test (the agreed ai-services layout).
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        storage_override = override_settings(EYE_SCAN_STORAGE_DIR=self._tmp.name)
+        storage_override.enable()
+        self.addCleanup(storage_override.disable)
+
+        from django.db import connection
+
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS eye_scan (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    storage_key TEXT NOT NULL
+                )
+                """
+            )
+            cursor.execute("DELETE FROM eye_scan")
+
+        self._write_image("scans/owner-scan.png", self.PNG_BYTES)
+        self._insert_scan(1, self.owner.id, "scans/owner-scan.png")
+
+        self.url = reverse("patient-scan-image", args=[1])
+
+    def _write_image(self, rel_path: str, data: bytes) -> None:
+        from pathlib import Path
+
+        target = Path(self._tmp.name) / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+    def _insert_scan(self, scan_id: int, user_id: int, storage_key: str) -> None:
+        from django.db import connection
+
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO eye_scan (id, user_id, storage_key) VALUES (%s, %s, %s)",
+                [scan_id, user_id, storage_key],
+            )
+
+    def _login(self, username: str) -> APIClient:
+        client = APIClient(enforce_csrf_checks=True)
+        csrf = client.get(reverse("auth-csrf")).cookies["csrftoken"].value
+        resp = client.post(
+            reverse("auth-login"),
+            {"identifier": username, "password": self.password},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        return client
+
+    def test_anonymous_gets_401(self) -> None:
+        resp = self.client.get(self.url)
+        self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_owner_can_fetch_own_image(self) -> None:
+        client = self._login(self.owner.username)
+        resp = client.get(self.url)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp["Content-Type"], "image/png")
+        self.assertEqual(resp["Cache-Control"], "private, no-store")
+        self.assertEqual(b"".join(resp.streaming_content), self.PNG_BYTES)
+
+    def test_other_patient_is_forbidden(self) -> None:
+        client = self._login(self.other_patient.username)
+        resp = client.get(self.url)
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.json()["code"], "forbidden")
+
+    def test_authorized_doctor_can_fetch(self) -> None:
+        client = self._login(self.doctor.username)
+        resp = client.get(self.url)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(b"".join(resp.streaming_content), self.PNG_BYTES)
+
+    def test_missing_scan_is_404(self) -> None:
+        client = self._login(self.owner.username)
+        resp = client.get(reverse("patient-scan-image", args=[999]))
+        self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(resp.json()["code"], "scan_not_found")
+
+    def test_path_traversal_outside_storage_is_blocked(self) -> None:
+        from pathlib import Path
+
+        # Secret file one level ABOVE the storage dir; a traversal key must
+        # never resolve to it.
+        secret = Path(self._tmp.name) / "secret.png"
+        secret.write_bytes(b"SECRET-BYTES")
+        self._insert_scan(2, self.owner.id, "../secret.png")
+
+        client = self._login(self.owner.username)
+        resp = client.get(reverse("patient-scan-image", args=[2]))
+        self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(resp.json()["code"], "scan_not_found")
+
+    def test_missing_file_on_disk_is_404(self) -> None:
+        self._insert_scan(3, self.owner.id, "scans/deleted.png")
+        client = self._login(self.owner.username)
+        resp = client.get(reverse("patient-scan-image", args=[3]))
+        self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_production_settings_enforce_https_transfer(self) -> None:
+        """IMG-06 AC: transfer uses HTTPS — pin production security settings."""
+        import os
+        import subprocess
+        import sys
+
+        code = (
+            "import config.settings as s;"
+            "print('|'.join(["
+            "str(int(bool(s.SESSION_COOKIE_SECURE))),"
+            "str(int(bool(s.CSRF_COOKIE_SECURE))),"
+            "str(s.SECURE_HSTS_SECONDS),"
+            "str(s.SECURE_PROXY_SSL_HEADER),"
+            "str(int(bool(s.SECURE_CONTENT_TYPE_NOSNIFF))),"
+            "]))"
+        )
+        env = dict(os.environ, DJANGO_DEBUG="false")
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=str(settings.BASE_DIR),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        session_secure, csrf_secure, hsts, proxy, nosniff = proc.stdout.strip().split(
+            "|"
+        )
+        self.assertEqual(session_secure, "1")
+        self.assertEqual(csrf_secure, "1")
+        self.assertEqual(int(hsts), 31536000)
+        self.assertIn("HTTP_X_FORWARDED_PROTO", proxy)
+        self.assertIn("'https'", proxy)
+        self.assertEqual(nosniff, "1")
+
+
+class PatientScreeningUploadTests(APITestCase):
+    """IMG-01 / IMG-02 (S2-17, S2-19, S2-20, S2-22): fundus & front-eye upload."""
+
+    JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"fake-jpeg-payload"
+    PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"fake-png-payload"
+
+    def setUp(self) -> None:
+        import tempfile
+
+        cache.clear()
+        self.password = "Str0ng-Passw0rd!"
+        self.patient = User.objects.create_user(
+            username="upload_patient",
+            email="upload.patient@retara.local",
+            password=self.password,
+            full_name="Upload Patient",
+            role_code=RoleCode.PATIENT,
+            is_email_verified=True,
+        )
+        self.doctor = User.objects.create_user(
+            username="upload_doctor",
+            email="upload.doctor@retara.local",
+            password=self.password,
+            full_name="Dr. Upload",
+            role_code=RoleCode.DOCTOR,
+            is_email_verified=True,
+        )
+        self.consent = ImageAnalysisConsent.objects.create(
+            user=self.patient, version=ANALYSIS_CONSENT_VERSION
+        )
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        storage_override = override_settings(EYE_SCAN_STORAGE_DIR=self._tmp.name)
+        storage_override.enable()
+        self.addCleanup(storage_override.disable)
+
+        self.url = reverse("patient-screening-upload")
+
+    def _login_csrf(self, username: str) -> tuple[APIClient, str]:
+        client = APIClient(enforce_csrf_checks=True)
+        csrf = client.get(reverse("auth-csrf")).cookies["csrftoken"].value
+        resp = client.post(
+            reverse("auth-login"),
+            {"identifier": username, "password": self.password},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        return client, client.cookies["csrftoken"].value
+
+    def _upload(
+        self,
+        client: APIClient,
+        csrf: str,
+        data: dict,
+        files: dict | None = None,
+    ):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        payload = dict(data)
+        if files is None:
+            files = {
+                "file": SimpleUploadedFile(
+                    "scan.jpg", self.JPEG_BYTES, content_type="image/jpeg"
+                )
+            }
+        payload.update(files)
+        return client.post(self.url, payload, format="multipart", HTTP_X_CSRFTOKEN=csrf)
+
+    def test_requires_authenticated_patient(self) -> None:
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        anon = self.client.post(
+            self.url,
+            {"file": SimpleUploadedFile("s.jpg", self.JPEG_BYTES, "image/jpeg")},
+            format="multipart",
+        )
+        self.assertEqual(anon.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        doc_client, doc_csrf = self._login_csrf(self.doctor.username)
+        resp = self._upload(doc_client, doc_csrf, {})
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_csrf_required(self) -> None:
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        client = APIClient(enforce_csrf_checks=True)
+        csrf = client.get(reverse("auth-csrf")).cookies["csrftoken"].value
+        client.post(
+            reverse("auth-login"),
+            {"identifier": self.patient.username, "password": self.password},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        resp = client.post(
+            self.url,
+            {"file": SimpleUploadedFile("s.jpg", self.JPEG_BYTES, "image/jpeg")},
+            format="multipart",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_fundus_jpeg_accepted_and_stored(self) -> None:
+        """S2-17 AC: JPEG up to the size limit is accepted and stored privately."""
+        import hashlib
+        from pathlib import Path
+
+        client, csrf = self._login_csrf(self.patient.username)
+        resp = self._upload(client, csrf, {})
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+
+        body = resp.json()["upload"]
+        self.assertEqual(body["image_type"], "fundus")  # default
+        self.assertEqual(body["mime_type"], "image/jpeg")
+        self.assertEqual(body["file_size_bytes"], len(self.JPEG_BYTES))
+        self.assertIsNotNone(body["uploaded_at"])
+
+        record = ScreeningUpload.objects.get(user=self.patient)
+        self.assertEqual(record.sha256, hashlib.sha256(self.JPEG_BYTES).hexdigest())
+        self.assertEqual(record.consent, self.consent)
+
+        stored = Path(self._tmp.name) / record.storage_key
+        self.assertTrue(stored.is_file())
+        self.assertEqual(stored.read_bytes(), self.JPEG_BYTES)
+        # Never stored outside the agreed folder.
+        self.assertTrue(
+            stored.resolve().is_relative_to(Path(self._tmp.name).resolve())
+        )
+
+        self.assertTrue(
+            AuditLog.objects.filter(
+                actor_user=self.patient, action="screening_image_uploaded"
+            ).exists()
+        )
+
+    def test_png_accepted(self) -> None:
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        client, csrf = self._login_csrf(self.patient.username)
+        resp = self._upload(
+            client,
+            csrf,
+            {},
+            files={
+                "file": SimpleUploadedFile(
+                    "scan.png", self.PNG_BYTES, content_type="image/png"
+                )
+            },
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.json()["upload"]["mime_type"], "image/png")
+
+    def test_non_jpeg_png_content_type_rejected(self) -> None:
+        """S2-19: only JPEG/PNG are accepted."""
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        client, csrf = self._login_csrf(self.patient.username)
+        resp = self._upload(
+            client,
+            csrf,
+            {},
+            files={
+                "file": SimpleUploadedFile(
+                    "scan.gif", b"GIF89a-not-an-eye", content_type="image/gif"
+                )
+            },
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.json()["code"], "unsupported_image_type")
+        self.assertEqual(ScreeningUpload.objects.count(), 0)
+
+    def test_magic_bytes_must_match_declared_type(self) -> None:
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        client, csrf = self._login_csrf(self.patient.username)
+        resp = self._upload(
+            client,
+            csrf,
+            {},
+            files={
+                "file": SimpleUploadedFile(
+                    "scan.png", self.JPEG_BYTES, content_type="image/png"
+                )
+            },
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.json()["code"], "unsupported_image_type")
+
+    def test_file_over_size_limit_rejected(self) -> None:
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        client, csrf = self._login_csrf(self.patient.username)
+        big = b"\xff\xd8\xff\xe0" + b"0" * (10 * 1024 * 1024)
+        resp = self._upload(
+            client,
+            csrf,
+            {},
+            files={
+                "file": SimpleUploadedFile("big.jpg", big, content_type="image/jpeg")
+            },
+        )
+        self.assertEqual(resp.status_code, status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
+        self.assertEqual(resp.json()["code"], "file_too_large")
+        self.assertEqual(ScreeningUpload.objects.count(), 0)
+
+    def test_missing_file_rejected(self) -> None:
+        client, csrf = self._login_csrf(self.patient.username)
+        resp = self._upload(client, csrf, {}, files={})
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.json()["code"], "validation_error")
+
+    def test_empty_file_rejected(self) -> None:
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        client, csrf = self._login_csrf(self.patient.username)
+        resp = self._upload(
+            client,
+            csrf,
+            {},
+            files={
+                "file": SimpleUploadedFile("e.jpg", b"", content_type="image/jpeg")
+            },
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.json()["code"], "empty_file")
+
+    def test_upload_blocked_without_analysis_consent(self) -> None:
+        """CON-01 gate applies to the upload API too (S2-12 dependency)."""
+        ImageAnalysisConsent.objects.filter(user=self.patient).delete()
+        client, csrf = self._login_csrf(self.patient.username)
+        resp = self._upload(client, csrf, {})
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.json()["code"], "consent_required")
+        self.assertEqual(ScreeningUpload.objects.count(), 0)
+
+    def test_invalid_image_type_rejected(self) -> None:
+        """S2-20: only known image types are recorded."""
+        client, csrf = self._login_csrf(self.patient.username)
+        resp = self._upload(client, csrf, {"image_type": "mri"})
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.json()["code"], "invalid_image_type")
+        self.assertEqual(ScreeningUpload.objects.count(), 0)
+
+    def test_front_eye_image_type_recorded(self) -> None:
+        """S2-20 / S2-22: front-eye upload records image_type=front_eye."""
+        client, csrf = self._login_csrf(self.patient.username)
+        resp = self._upload(client, csrf, {"image_type": "front_eye"})
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+
+        body = resp.json()["upload"]
+        self.assertEqual(body["image_type"], "front_eye")
+        record = ScreeningUpload.objects.get(user=self.patient)
+        self.assertEqual(record.image_type, "front_eye")
+
+        # The stored image is readable through the access-controlled image
+        # endpoint (RET-98 / IMG-06) by its owner.
+        view_resp = client.get(reverse("patient-scan-image", args=[record.id]))
+        self.assertEqual(view_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(b"".join(view_resp.streaming_content), self.JPEG_BYTES)
+        view_resp.close()
+
+    def test_uploaded_image_not_reachable_by_other_patient(self) -> None:
+        client, csrf = self._login_csrf(self.patient.username)
+        record_id = self._upload(client, csrf, {}).json()["upload"]["id"]
+
+        other_client, _ = self._login_csrf(self.doctor.username)
+        # Doctor is authorized (RET-98 AC).
+        doctor_resp = other_client.get(
+            reverse("patient-scan-image", args=[record_id])
+        )
+        self.assertEqual(doctor_resp.status_code, status.HTTP_200_OK)
+        b"".join(doctor_resp.streaming_content)
+        doctor_resp.close()
+
+        stranger = User.objects.create_user(
+            username="upload_stranger",
+            email="upload.stranger@retara.local",
+            password=self.password,
+            full_name="Stranger",
+            role_code=RoleCode.PATIENT,
+            is_email_verified=True,
+        )
+        stranger_client, _ = self._login_csrf(stranger.username)
+        stranger_resp = stranger_client.get(
+            reverse("patient-scan-image", args=[record_id])
+        )
+        self.assertEqual(stranger_resp.status_code, status.HTTP_403_FORBIDDEN)

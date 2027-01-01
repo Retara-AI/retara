@@ -9,8 +9,10 @@ from .models import (
     ConsentRecord,
     Doctor,
     EmailToken,
+    ImageAnalysisConsent,
     Pharmacy,
     Role,
+    ScreeningUpload,
     User,
 )
 
@@ -58,6 +60,30 @@ class ConsentRecordAdmin(admin.ModelAdmin):
     list_filter = ("terms_accepted", "privacy_accepted")
     search_fields = ("user__username", "user__email")
     readonly_fields = ("accepted_at",)
+
+
+@admin.register(ImageAnalysisConsent)
+class ImageAnalysisConsentAdmin(admin.ModelAdmin):
+    list_display = ("id", "user", "version", "granted_at")
+    list_filter = ("version",)
+    search_fields = ("user__username", "user__email")
+    readonly_fields = ("granted_at",)
+
+
+@admin.register(ScreeningUpload)
+class ScreeningUploadAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "user",
+        "image_type",
+        "eye_side",
+        "mime_type",
+        "file_size_bytes",
+        "uploaded_at",
+    )
+    list_filter = ("image_type", "eye_side")
+    search_fields = ("user__username", "user__email", "sha256")
+    readonly_fields = ("sha256", "storage_key", "uploaded_at")
 
 
 @admin.register(EmailToken)

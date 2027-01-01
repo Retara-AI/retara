@@ -215,3 +215,14 @@ DEFAULT_FROM_EMAIL = "Retara <no-reply@retara.local>"
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
 AI_SERVICE_URL = os.getenv("AI_SERVICE_URL", "http://localhost:8001")
 AI_SERVICE_TIMEOUT_SECONDS = int(os.getenv("AI_SERVICE_TIMEOUT_SECONDS", "15"))
+
+# Eye-scan images are written by ai-services (LocalImageStorage) into
+# ai-services/storage/uploads (the agreed folder). Django only reads from it to
+# serve an image back to its owner or an authorized doctor (RET-98 / IMG-06).
+# Override when ai-services runs on another host/path.
+EYE_SCAN_STORAGE_DIR = Path(
+    os.getenv(
+        "EYE_SCAN_STORAGE_DIR",
+        str(BASE_DIR.parent / "ai-services" / "storage" / "uploads"),
+    )
+)
